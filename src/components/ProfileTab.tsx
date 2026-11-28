@@ -145,6 +145,18 @@ interface ProfileTabProps {
     decision: 'approve' | 'reject',
     note?: string
   ) => Promise<void>;
+  onGrantUserCoins?: (payload: {
+    email: string;
+    amount: number;
+    mode: 'add' | 'set';
+    note?: string;
+  }) => Promise<{
+    ok: boolean;
+    email?: string;
+    previousBalance?: number;
+    balance?: number;
+    error?: string;
+  }>;
 }
 
 type UserTransferFilter = 'all' | 'sent' | 'received' | 'deposit' | 'debit';
@@ -214,6 +226,7 @@ export function ProfileTab({
   onRegenerateUserBanScript,
   onSaveAiWaitHours,
   onDecideAppeal,
+  onGrantUserCoins,
 }: ProfileTabProps) {
   const [subTab, setSubTab] = useState<ProfileSubTab>(
     initialSubTab === 'admin' && isOwnerAdmin ? 'admin' : initialSubTab
@@ -265,6 +278,15 @@ export function ProfileTab({
   } | null>(null);
   const [adminTransferSearch, setAdminTransferSearch] = useState('');
   const [adminTransferFilter, setAdminTransferFilter] = useState<AdminTransferFilter>('all');
+  const [dashEmail, setDashEmail] = useState('');
+  const [dashMode, setDashMode] = useState<'add' | 'set'>('add');
+  const [dashAmount, setDashAmount] = useState('');
+  const [dashNote, setDashNote] = useState('');
+  const [sendingDash, setSendingDash] = useState(false);
+  const [dashFeedback, setDashFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
   const [showInboundTools, setShowInboundTools] = useState(false);
   const [testAddress, setTestAddress] = useState(
     activeEmail?.address || `diag.test@${emailDomain}`
@@ -1240,6 +1262,207 @@ export function ProfileTab({
       {/* ======================================================== */}
       {isOwnerAdmin && subTab === 'admin' && (
         <div className="space-y-4">
+          {/* 0a. Owner Dash User Coins / Token Top-Up */}
+          {onGrantUserCoins && (
+            <section
+              id="owner-dash-coins-section"
+              className="rounded-2xl border border-[#D4AF37]/40 bg-white p-4 space-y-3 dark:bg-[#14120D]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#D4AF37] text-[#0A0906]">
+                    <Wallet className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="font-display text-sm font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+                      Dash User Coins &amp; Token Top-Up
+                    </h2>
+                    <p className="text-[11px] text-[#6E6552] dark:text-[#A89F8C]">
+                      Enter any registered email and amount to add coins or set their wallet balance immediately
+                    </p>
+                  </div>
+                </div>
+
+                <div className="inline-flex rounded-xl border border-[#D4AF37]/25 bg-[#FAF7F0] p-0.5 dark:bg-[#0B0A07]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDashMode('add');
+                      setDashFeedback(null);
+                    }}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      dashMode === 'add'
+                        ? 'bg-[#D4AF37] text-[#0A0906]'
+                        : 'text-[#6E6552] hover:text-[#1A160D] dark:text-[#D5CCB8]'
+                    }`}
+                  >
+                    Add (+₦)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDashMode('set');
+                      setDashFeedback(null);
+                    }}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      dashMode === 'set'
+                        ? 'bg-[#D4AF37] text-[#0A0906]'
+                        : 'text-[#6E6552] hover:text-[#1A160D] dark:text-[#D5CCB8]'
+                    }`}
+                  >
+                    Set Balance (=₦)
+                  </button>
+                </div>
+              </div>
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (sendingDash) return;
+                  setDashFeedback(null);
+                  const cleanEmail = dashEmail.trim().toLowerCase();
+                  const numericAmount = Math.round(Number(dashAmount));
+                  if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+                    setDashFeedback({
+                      type: 'error',
+                      text: 'Enter a valid registered user email address.',
+                    });
+                    return;
+                  }
+                  if (
+                    !Number.isFinite(numericAmount) ||
+                    (dashMode === 'add' && numericAmount < 1) ||
+                    (dashMode === 'set' && numericAmount < 0)
+                  ) {
+                    setDashFeedback({
+                      type: 'error',
+                      text:
+                        dashMode === 'set'
+                          ? 'Enter a valid balance of ₦0 or more.'
+                          : 'Enter an amount of at least ₦1.',
+                    });
+                    return;
+                  }
+                  setSendingDash(true);
+                  try {
+                    const res = await onGrantUserCoins({
+                      email: cleanEmail,
+                      amount: numericAmount,
+                      mode: dashMode,
+                      note: dashNote.trim() || undefined,
+                    });
+                    if (res.ok) {
+                      const prevTxt =
+                        typeof res.previousBalance === 'number'
+                          ? `₦${res.previousBalance.toLocaleString()} → `
+                          : '';
+                      const nextTxt =
+                        typeof res.balance === 'number'
+                          ? `₦${res.balance.toLocaleString()}`
+                          : `₦${numericAmount.toLocaleString()}`;
+                      setDashFeedback({
+                        type: 'success',
+                        text: `Updated ${res.email || cleanEmail}: ${prevTxt}${nextTxt} (synced immediately)`,
+                      });
+                      setDashAmount('');
+                      setDashNote('');
+                    } else {
+                      setDashFeedback({
+                        type: 'error',
+                        text: res.error || 'Could not update user coins.',
+                      });
+                    }
+                  } finally {
+                    setSendingDash(false);
+                  }
+                }}
+                className="space-y-2.5"
+              >
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    id="owner-dash-email-input"
+                    type="email"
+                    required
+                    list="admin-registered-emails"
+                    value={dashEmail}
+                    onChange={(e) => setDashEmail(e.target.value)}
+                    placeholder="User email (e.g. user@gmail.com)"
+                    className="h-10 w-full rounded-xl border border-[#D4AF37]/30 bg-[#FAF7F0] px-3 font-mono text-xs text-[#1A160D] placeholder:text-[#8A7F6A] focus:border-[#D4AF37] focus:outline-none dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
+                  />
+                  <datalist id="admin-registered-emails">
+                    {adminUsers.map((u) => (
+                      <option key={u.id} value={u.email} />
+                    ))}
+                  </datalist>
+
+                  <div className="relative">
+                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-xs font-bold text-[#8A7F6A]">
+                      ₦
+                    </span>
+                    <input
+                      type="number"
+                      min={dashMode === 'set' ? 0 : 1}
+                      max={10000000}
+                      step={1}
+                      required
+                      value={dashAmount}
+                      onChange={(e) => setDashAmount(e.target.value)}
+                      placeholder={
+                        dashMode === 'set' ? 'Exact balance (e.g. 500)' : 'Coins to send (e.g. 500)'
+                      }
+                      className="h-10 w-full rounded-xl border border-[#D4AF37]/30 bg-[#FAF7F0] pl-7 pr-3 font-mono text-xs font-bold tabular-nums text-[#1A160D] placeholder:text-[#8A7F6A] focus:border-[#D4AF37] focus:outline-none dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[50, 100, 500, 1000, 5000].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setDashAmount(String(preset))}
+                      className="rounded-lg border border-[#D4AF37]/25 bg-[#FAF7F0] px-2.5 py-1 font-mono text-[11px] font-bold tabular-nums text-[#8A6208] hover:bg-[#D4AF37]/15 whitespace-nowrap shrink-0 cursor-pointer dark:bg-[#0B0A07] dark:text-[#F5D77A]"
+                    >
+                      ₦{preset.toLocaleString()}
+                    </button>
+                  ))}
+                  <input
+                    type="text"
+                    maxLength={140}
+                    value={dashNote}
+                    onChange={(e) => setDashNote(e.target.value)}
+                    placeholder="Optional note (e.g. Bonus coins)"
+                    className="h-8 min-w-[160px] flex-1 rounded-lg border border-[#D4AF37]/20 bg-[#FAF7F0] px-2.5 text-[11px] text-[#1A160D] placeholder:text-[#8A7F6A] focus:border-[#D4AF37] focus:outline-none dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingDash}
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-[#D4AF37] px-4 py-1.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {sendingDash ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Send className="h-3.5 w-3.5" />
+                    )}
+                    <span>{sendingDash ? 'Sending...' : dashMode === 'set' ? 'Update Balance' : 'Send Coins'}</span>
+                  </button>
+                </div>
+
+                {dashFeedback && (
+                  <div
+                    className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                      dashFeedback.type === 'success'
+                        ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                        : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-200'
+                    }`}
+                  >
+                    {dashFeedback.text}
+                  </div>
+                )}
+              </form>
+            </section>
+          )}
+
           {/* 0. Owner AI Security Brain & Appeal Verification Center */}
           <section className="rounded-2xl border border-[#D4AF37]/35 bg-white p-4 space-y-3.5 dark:bg-[#14120D]">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -1722,9 +1945,26 @@ export function ProfileTab({
                             {u.moderationReason ? ` · ${u.moderationReason}` : ''}
                           </p>
                         </div>
-                        <span className="font-mono text-xs font-black text-[#8A6208] shrink-0 tabular-nums dark:text-[#F5D77A]">
-                          ₦{u.walletBalance.toLocaleString()}
-                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="font-mono text-xs font-black text-[#8A6208] tabular-nums dark:text-[#F5D77A]">
+                            ₦{u.walletBalance.toLocaleString()}
+                          </span>
+                          {onGrantUserCoins && u.email && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDashEmail(u.email);
+                                setDashFeedback(null);
+                                document
+                                  .getElementById('owner-dash-coins-section')
+                                  ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              }}
+                              className="rounded-lg border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-2 py-0.5 text-[10.5px] font-extrabold text-[#8A6208] hover:bg-[#D4AF37]/20 whitespace-nowrap shrink-0 cursor-pointer dark:text-[#F5D77A]"
+                            >
+                              Dash
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {/* Unique AI Ban Script Inspector & Regenerator for Moderated Accounts */}

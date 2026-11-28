@@ -213,6 +213,7 @@ export default function App() {
 
   // Supabase Auth & Naira Wallet Balance state (synced with Supabase & Paystack webhook)
   const [authUser, setAuthUser] = useState<SupabaseUser | null>(null);
+  const [authHydrated, setAuthHydrated] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authActionReason, setAuthActionReason] = useState<string | null>(null);
   const pendingAuthActionRef = useRef<(() => void) | null>(null);
@@ -224,8 +225,9 @@ export default function App() {
     (authUser?.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL;
   const walletUserId = authUser?.id || guestWalletId;
   const [walletBalance, setWalletBalance] = useState<number>(() =>
-    readStorage<number>(STORAGE_KEYS.walletBalance, 0)
+    readStorage<number>(scopedEmailStorageKey(STORAGE_KEYS.walletBalance, walletUserId), 0)
   );
+  const [walletScopeId, setWalletScopeId] = useState<string>(walletUserId);
   const [reservedBalance, setReservedBalance] = useState<number>(0);
   const [depositModalOpen, setDepositModalOpen] = useState<boolean>(false);
   const [moderationLockout, setModerationLockout] = useState<UserModerationLockoutState | null>(null);
@@ -411,9 +413,28 @@ export default function App() {
     localStorage.setItem(STORAGE_KEYS.numberHistory, JSON.stringify(numberHistory));
   }, [numberHistory]);
 
+  // Switch scoped wallet balance cleanly when switching user / guest session
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEYS.walletBalance, JSON.stringify(walletBalance));
-  }, [walletBalance]);
+    if (walletUserId === walletScopeId) return;
+    const scopedCached = readStorage<number | null>(
+      scopedEmailStorageKey(STORAGE_KEYS.walletBalance, walletUserId),
+      null
+    );
+    if (typeof scopedCached === 'number') {
+      setWalletBalance(scopedCached);
+    } else {
+      setWalletBalance(0);
+    }
+    setWalletScopeId(walletUserId);
+  }, [walletUserId, walletScopeId]);
+
+  useEffect(() => {
+    if (walletScopeId !== walletUserId) return;
+    localStorage.setItem(
+      scopedEmailStorageKey(STORAGE_KEYS.walletBalance, walletScopeId),
+      JSON.stringify(walletBalance)
+    );
+  }, [walletBalance, walletScopeId, walletUserId]);
 
   useEffect(() => {
     setDailyGenerateUsed(readDailyGenerateCount(walletUserId));
@@ -1214,6 +1235,92 @@ export default function App() {
     [getAuthAccessToken, showToast, fetchUserTransfers, isOwnerAdmin, fetchAdminTransfers]
   );
 
+  const handleOwnerGrantCoins = useCallback(
+    async (payload: {
+      email: string;
+      amount: number;
+      mode: 'add' | 'set';
+      note?: string;
+    }): Promise<{
+      ok: boolean;
+      email?: string;
+      previousBalance?: number;
+      balance?: number;
+      error?: string;
+    }> => {
+      if (!isOwnerAdmin) {
+        return { ok: false, error: 'Owner access required' };
+      }
+      try {
+        const token = await getAuthAccessToken();
+        if (!token) {
+          return { ok: false, error: 'Missing active Supabase session token.' };
+        }
+        const res = await fetch('/api/admin/wallet/grant', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(12000),
+        });
+        const data = await parseJsonResponse<{
+          ok?: boolean;
+          userId?: string;
+          email?: string;
+          previousBalance?: number;
+          balance?: number;
+          error?: string;
+        }>(res);
+        if (!res.ok || !data.ok) {
+          return { ok: false, error: data.error || `Failed (HTTP ${res.status})` };
+        }
+        if (typeof data.balance === 'number') {
+          if (data.userId && data.userId === authUser?.id) {
+            setWalletBalance(data.balance);
+          }
+          setAdminUsers((prev) =>
+            prev.map((u) =>
+              (data.userId && u.id === data.userId) ||
+              u.email.trim().toLowerCase() === (data.email || payload.email).trim().toLowerCase()
+                ? { ...u, walletBalance: data.balance! }
+                : u
+            )
+          );
+        }
+        showToast(
+          payload.mode === 'set'
+            ? `Updated ${data.email || payload.email} wallet to ₦${(data.balance ?? payload.amount).toLocaleString()}`
+            : `Dashed ₦${payload.amount.toLocaleString()} coins to ${data.email || payload.email}`
+        );
+        void fetchAdminUsers();
+        void fetchAdminTransfers();
+        void fetchUserTransfers();
+        return {
+          ok: true,
+          email: data.email || payload.email,
+          previousBalance: data.previousBalance,
+          balance: data.balance,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to send coins',
+        };
+      }
+    },
+    [
+      isOwnerAdmin,
+      getAuthAccessToken,
+      authUser?.id,
+      showToast,
+      fetchAdminUsers,
+      fetchAdminTransfers,
+      fetchUserTransfers,
+    ]
+  );
+
   // Preload owner admin data quietly on sign-in (without leaving Home), and clear/lock on non-owner
   useEffect(() => {
     if (isOwnerAdmin && authUser?.id) {
@@ -1462,7 +1569,11 @@ export default function App() {
     }
 
     void ensureSupabaseClient().then(async (client) => {
-      if (!active || !client) return;
+      if (!active) return;
+      if (!client) {
+        setAuthHydrated(true);
+        return;
+      }
 
       try {
         const { data } = await client.auth.getSession();
@@ -1474,6 +1585,10 @@ export default function App() {
         }
       } catch {
         // Non-blocking
+      } finally {
+        if (active) {
+          setAuthHydrated(true);
+        }
       }
 
       const { data: listener } = client.auth.onAuthStateChange((event, session) => {
@@ -1527,8 +1642,14 @@ export default function App() {
 
   const syncServerWalletBalance = useCallback(async () => {
     try {
+      const sbToken = await getAuthAccessToken();
+      const headers: Record<string, string> = {};
+      if (sbToken) {
+        headers.Authorization = `Bearer ${sbToken}`;
+      }
       const res = await fetch(
-        `/api/wallet/balance?userId=${encodeURIComponent(walletUserId)}`
+        `/api/wallet/balance?userId=${encodeURIComponent(walletUserId)}`,
+        { headers, cache: 'no-store' }
       );
       if (!res.ok) return;
       const data = await parseJsonResponse<{
@@ -1536,7 +1657,10 @@ export default function App() {
         reservedBalance?: number;
         supabasePersisted?: boolean;
       }>(res);
-      if (data.supabasePersisted && typeof data.balance === 'number') {
+      if (
+        typeof data.balance === 'number' &&
+        (data.supabasePersisted || data.balance > 0)
+      ) {
         setWalletBalance(data.balance);
       }
       if (typeof data.reservedBalance === 'number') {
@@ -1545,16 +1669,22 @@ export default function App() {
     } catch {
       // Keep local balance when offline
     }
-  }, [walletUserId]);
+  }, [walletUserId, getAuthAccessToken]);
 
   const verifyDepositReference = useCallback(
     async (reference: string) => {
       if (!reference) return;
       try {
+        const sbToken = await getAuthAccessToken();
+        const headers: Record<string, string> = {};
+        if (sbToken) {
+          headers.Authorization = `Bearer ${sbToken}`;
+        }
         const res = await fetch(
           `/api/wallet/verify/${encodeURIComponent(reference)}?userId=${encodeURIComponent(
             walletUserId
-          )}`
+          )}`,
+          { headers, cache: 'no-store' }
         );
         const data = await parseJsonResponse<{
           success?: boolean;
@@ -1570,28 +1700,29 @@ export default function App() {
             // Non-blocking
           }
           const isNewForClient = markReferenceCredited(reference);
-          if (data.supabasePersisted && typeof data.balance === 'number') {
+          if (typeof data.balance === 'number' && (data.supabasePersisted || data.balance > 0)) {
             setWalletBalance(data.balance);
             if (isNewForClient && data.amount) {
               showToast(
-                `Deposit confirmed! ₦${data.amount.toLocaleString()} credited to your wallet`
+                `Deposit confirmed! ₦${data.amount.toLocaleString()} credited to wallet`
               );
             }
           } else if (isNewForClient && data.amount) {
             setWalletBalance((prev) => prev + data.amount!);
             showToast(
-              `Deposit confirmed! ₦${data.amount.toLocaleString()} credited to your wallet`
+              `Deposit confirmed! ₦${data.amount.toLocaleString()} credited to wallet`
             );
           }
+          void fetchUserTransfers();
         }
       } catch {
         // Retry on next focus if transient
       }
     },
-    [walletUserId, showToast]
+    [walletUserId, getAuthAccessToken, showToast, fetchUserTransfers]
   );
 
-  // Sync wallet balance & user's own transfer history from server/Supabase + subscribe to Supabase Realtime updates when signed in
+  // Sync wallet balance & user's own transfer history from server/Supabase + subscribe to Supabase Realtime & lightweight 6s polling when signed in
   useEffect(() => {
     if (!authUser) {
       setUserTransfers([]);
@@ -1601,6 +1732,11 @@ export default function App() {
 
     void syncServerWalletBalance();
     void fetchUserTransfers();
+
+    const pollId = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void syncServerWalletBalance();
+    }, 6000);
 
     let active = true;
     let cleanupChannel: (() => void) | null = null;
@@ -1649,17 +1785,24 @@ export default function App() {
 
     return () => {
       active = false;
+      window.clearInterval(pollId);
       cleanupChannel?.();
     };
   }, [authUser, walletUserId, syncServerWalletBalance, fetchUserTransfers, showToast]);
 
-  // Automatically verify payment redirect / pending Paystack reference on mount & tab focus
+  // Automatically verify payment redirect / pending Paystack reference after auth hydrates & on tab focus
   useEffect(() => {
+    if (!authHydrated) return;
+
     const params = new URLSearchParams(window.location.search);
     const urlReference = params.get('reference') || params.get('trxref');
     if (urlReference) {
       void verifyDepositReference(urlReference).finally(() => {
-        window.history.replaceState({}, document.title, window.location.pathname);
+        const clean = new URL(window.location.href);
+        clean.searchParams.delete('payment_verify');
+        clean.searchParams.delete('reference');
+        clean.searchParams.delete('trxref');
+        window.history.replaceState({}, document.title, `${clean.pathname}${clean.search}`);
       });
     } else {
       try {
@@ -1686,7 +1829,7 @@ export default function App() {
 
     window.addEventListener('focus', handleResume);
     return () => window.removeEventListener('focus', handleResume);
-  }, [verifyDepositReference, syncServerWalletBalance]);
+  }, [authHydrated, verifyDepositReference, syncServerWalletBalance]);
 
   const handleCopyText = useCallback(
     async (
@@ -3476,6 +3619,10 @@ export default function App() {
               setSelectedEmailDetail(null);
               setEmailMessages([]);
               setActiveTab('home');
+              void fetchUserTransfers();
+              if (isOwnerAdmin) {
+                void fetchAdminTransfers();
+              }
             }}
             onSelectExisting={(acct) => {
               lastFetchedAddressRef.current = null;
@@ -3703,6 +3850,7 @@ export default function App() {
             onRegenerateUserBanScript={isOwnerAdmin ? handleRegenerateUserBanScript : undefined}
             onSaveAiWaitHours={isOwnerAdmin ? handleSaveAiWaitHours : undefined}
             onDecideAppeal={isOwnerAdmin ? handleDecideAppeal : undefined}
+            onGrantUserCoins={isOwnerAdmin ? handleOwnerGrantCoins : undefined}
           />
         )}
       </main>

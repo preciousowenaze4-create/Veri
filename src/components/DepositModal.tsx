@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { parseJsonResponse } from '../utils/apiFetch';
+import { ensureSupabaseClient, getActiveSupabaseClient } from '../utils/supabase';
 
 interface DepositModalProps {
   open: boolean;
@@ -95,9 +96,25 @@ export function DepositModal({
     setError(null);
 
     try {
+      const sbClient = getActiveSupabaseClient() || (await ensureSupabaseClient());
+      let sbToken: string | undefined;
+      if (sbClient) {
+        try {
+          const { data: sessionData } = await sbClient.auth.getSession();
+          sbToken = sessionData.session?.access_token;
+        } catch {
+          // Non-blocking
+        }
+      }
+
+      const authHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (sbToken) {
+        authHeaders.Authorization = `Bearer ${sbToken}`;
+      }
+
       const res = await fetch('/api/wallet/initialize', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify({
           amount,
           email: finalEmail,
@@ -130,8 +147,8 @@ export function DepositModal({
       if (res.ok && data.configured === false) {
         const demoRes = await fetch('/api/wallet/demo-credit', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ amount, userId: walletUserId }),
+          headers: authHeaders,
+          body: JSON.stringify({ amount, userId: walletUserId, email: finalEmail }),
         });
         const demoData = await parseJsonResponse<{
           success?: boolean;
@@ -143,9 +160,7 @@ export function DepositModal({
           onCreditSuccess(
             amount,
             `Test deposit of ₦${amount.toLocaleString()} credited to wallet!`,
-            demoData.supabasePersisted && typeof demoData.balance === 'number'
-              ? demoData.balance
-              : null
+            typeof demoData.balance === 'number' ? demoData.balance : null
           );
           onClose();
           return;

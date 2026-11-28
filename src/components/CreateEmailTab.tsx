@@ -145,39 +145,8 @@ export function CreateEmailTab({
     message: string;
     suggestedAlternative?: string;
   } | null>(null);
-  const [paidSessionRef, setPaidSessionRef] = useState<string | null>(null);
-  const paidSessionRefCurrent = useRef<string | null>(null);
-  const [chargingCreateFee, setChargingCreateFee] = useState(false);
+  const [checkingStepBalance, setCheckingStepBalance] = useState(false);
   const [liveServerBalance, setLiveServerBalance] = useState<number | null>(null);
-  const walletUserIdRef = useRef(walletUserId);
-  walletUserIdRef.current = walletUserId;
-  const onWalletBalanceChangeRef = useRef(onWalletBalanceChange);
-  onWalletBalanceChangeRef.current = onWalletBalanceChange;
-
-  useEffect(() => {
-    return () => {
-      const refToRefund = paidSessionRefCurrent.current;
-      if (!refToRefund) return;
-      paidSessionRefCurrent.current = null;
-      void fetch('/api/wallet/refund', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: walletUserIdRef.current,
-          amount: CREATE_EMAIL_FEE_NGN,
-          reference: `refund-${refToRefund}`,
-        }),
-        keepalive: true,
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d: { balance?: number | null } | null) => {
-          if (d && typeof d.balance === 'number') {
-            onWalletBalanceChangeRef.current?.(d.balance);
-          }
-        })
-        .catch(() => undefined);
-    };
-  }, []);
 
   // Terms Checkboxes
   const [agreeSpamShield, setAgreeSpamShield] = useState(true);
@@ -195,63 +164,60 @@ export function CreateEmailTab({
     setLiveServerBalance(walletBalance);
   }, [walletBalance]);
 
+  const fetchAuthenticatedBalance = async (): Promise<{
+    balance: number | null;
+    supabasePersisted: boolean;
+  }> => {
+    const sbClient = getActiveSupabaseClient() || (await ensureSupabaseClient());
+    let sbToken: string | undefined;
+    if (sbClient) {
+      try {
+        const { data: sessionData } = await sbClient.auth.getSession();
+        sbToken = sessionData.session?.access_token;
+      } catch {
+        // Non-blocking
+      }
+    }
+    const headers: Record<string, string> = {};
+    if (sbToken) {
+      headers.Authorization = `Bearer ${sbToken}`;
+    }
+    const res = await fetch(
+      `/api/wallet/balance?userId=${encodeURIComponent(walletUserId)}`,
+      { headers, cache: 'no-store' }
+    );
+    if (!res.ok) {
+      return { balance: null, supabasePersisted: false };
+    }
+    const data = await parseJsonResponse<{
+      balance?: number | null;
+      supabasePersisted?: boolean;
+    }>(res);
+    return {
+      balance: typeof data.balance === 'number' ? data.balance : null,
+      supabasePersisted: Boolean(data.supabasePersisted),
+    };
+  };
+
   useEffect(() => {
     if (!inBrowser || screen !== 'choose' || !isAuthenticated) return;
     let active = true;
-    void (async () => {
-      try {
-        const res = await fetch(
-          `/api/wallet/balance?userId=${encodeURIComponent(walletUserId)}`
-        );
-        if (!res.ok || !active) return;
-        const data = await parseJsonResponse<{
-          balance?: number | null;
-          supabasePersisted?: boolean;
-        }>(res);
-        if (active && typeof data.balance === 'number') {
+    void fetchAuthenticatedBalance()
+      .then((data) => {
+        if (!active || typeof data.balance !== 'number') return;
+        // Never overwrite a valid positive wallet balance with 0 unless Supabase explicitly persisted a row
+        if (data.supabasePersisted || data.balance > 0) {
           setLiveServerBalance(data.balance);
           onWalletBalanceChange?.(data.balance);
         }
-      } catch {
-        // Keep prop balance
-      }
-    })();
+      })
+      .catch(() => {
+        // Keep current balance
+      });
     return () => {
       active = false;
     };
   }, [inBrowser, screen, isAuthenticated, walletUserId, onWalletBalanceChange]);
-
-  const refundHeldCreateFee = async (reasonToast?: string) => {
-    const refToRefund = paidSessionRefCurrent.current;
-    if (!refToRefund) return;
-    paidSessionRefCurrent.current = null;
-    setPaidSessionRef(null);
-    try {
-      const res = await fetch('/api/wallet/refund', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: walletUserId,
-          amount: CREATE_EMAIL_FEE_NGN,
-          reference: `refund-${refToRefund}`,
-        }),
-      });
-      const data = await parseJsonResponse<{ balance?: number | null }>(res);
-      if (res.ok && typeof data.balance === 'number') {
-        setLiveServerBalance(data.balance);
-        onWalletBalanceChange?.(data.balance);
-      } else {
-        const next = effectiveBalance + CREATE_EMAIL_FEE_NGN;
-        setLiveServerBalance(next);
-        onWalletBalanceChange?.(next);
-      }
-      if (reasonToast) {
-        onShowToast(reasonToast);
-      }
-    } catch {
-      // Best-effort refund
-    }
-  };
 
   // Trigger smooth browser page loading
   const navigateBrowserTo = (
@@ -287,7 +253,6 @@ export function CreateEmailTab({
   };
 
   const handleCloseBrowser = () => {
-    void refundHeldCreateFee('Setup cancelled · ₦50 refunded to your wallet');
     setInBrowser(false);
     setScreen('signin');
     setCreateMenuOpen(false);
@@ -651,7 +616,7 @@ export function CreateEmailTab({
     }
   };
 
-  // STEP 3: Choose Email Address -> Next (Verifies availability & charges ₦50 from wallet before advancing)
+  // STEP 3: Choose Email Address -> Next (Verifies availability & wallet balance without deducting prematurely)
   const handleChooseNext = async () => {
     setError(null);
     let targetOption = selectedOption;
@@ -667,7 +632,10 @@ export function CreateEmailTab({
       return;
     }
 
-    // Re-check availability on server before charging ₦50 (or advancing for owner)
+    setCheckingStepBalance(true);
+    setIsBrowserLoading(true);
+    setBrowserProgress(45);
+
     try {
       const availRes = await fetch('/api/email/check-availability', {
         method: 'POST',
@@ -689,68 +657,34 @@ export function CreateEmailTab({
         );
         return;
       }
+
+      if (!isOwnerAdmin) {
+        let latestBal = effectiveBalance;
+        try {
+          const balRes = await fetchAuthenticatedBalance();
+          if (typeof balRes.balance === 'number' && (balRes.supabasePersisted || balRes.balance > 0)) {
+            latestBal = balRes.balance;
+            setLiveServerBalance(balRes.balance);
+            onWalletBalanceChange?.(balRes.balance);
+          }
+        } catch {
+          // Use effectiveBalance fallback
+        }
+
+        if (latestBal < CREATE_EMAIL_FEE_NGN) {
+          const msg = `Insufficient wallet balance (₦${latestBal.toLocaleString()}). You need ₦${CREATE_EMAIL_FEE_NGN} to create a @${activeDomain} email.`;
+          setError(msg);
+          onShowToast(msg);
+          onOpenDeposit?.();
+          return;
+        }
+      }
+
+      navigateBrowserTo('password', 260);
     } catch {
-      // Non-blocking precheck; create-selected enforces uniqueness as well
-    }
-
-    if (isOwnerAdmin || paidSessionRefCurrent.current) {
-      navigateBrowserTo('password');
-      return;
-    }
-
-    setChargingCreateFee(true);
-    setIsBrowserLoading(true);
-    setBrowserProgress(45);
-    const chargeRef = `create-email-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-
-    try {
-      const res = await fetch('/api/wallet/deduct', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: walletUserId,
-          amount: CREATE_EMAIL_FEE_NGN,
-          reference: chargeRef,
-        }),
-        signal: AbortSignal.timeout(8000),
-      });
-      const data = await parseJsonResponse<{
-        balance?: number | null;
-        insufficient?: boolean;
-        error?: string;
-      }>(res);
-
-      if (res.status === 402 || data.insufficient) {
-        const serverBal = typeof data.balance === 'number' ? data.balance : effectiveBalance;
-        setLiveServerBalance(serverBal);
-        onWalletBalanceChange?.(serverBal);
-        const msg = `Insufficient wallet balance (₦${serverBal.toLocaleString()}). You need ₦${CREATE_EMAIL_FEE_NGN} to create a @${activeDomain} email.`;
-        setError(msg);
-        onShowToast(msg);
-        onOpenDeposit?.();
-        return;
-      }
-
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not process ₦50 wallet payment.');
-      }
-
-      const nextBal =
-        typeof data.balance === 'number'
-          ? data.balance
-          : Math.max(0, effectiveBalance - CREATE_EMAIL_FEE_NGN);
-      setLiveServerBalance(nextBal);
-      onWalletBalanceChange?.(nextBal);
-      paidSessionRefCurrent.current = chargeRef;
-      setPaidSessionRef(chargeRef);
-      onShowToast(`₦${CREATE_EMAIL_FEE_NGN} deducted for @${activeDomain} email`);
-      navigateBrowserTo('password', 320);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to verify wallet balance';
-      setError(msg);
-      onShowToast(msg);
+      navigateBrowserTo('password', 260);
     } finally {
-      setChargingCreateFee(false);
+      setCheckingStepBalance(false);
       setIsBrowserLoading(false);
       setTimeout(() => setBrowserProgress(0), 200);
     }
@@ -767,9 +701,9 @@ export function CreateEmailTab({
     navigateBrowserTo('terms');
   };
 
-  // STEP 5: Privacy & Terms Scroll -> Allow (Creates Live @veribox.name.ng Account)
+  // STEP 5: Privacy & Terms Scroll -> Allow & Confirm (Atomically deducts exact ₦50 & creates live @veribox.name.ng mailbox)
   const handleAllowAndFinish = async () => {
-    if (!selectedOption) return;
+    if (!selectedOption || creatingFinal) return;
     setError(null);
     setCreatingFinal(true);
     setIsBrowserLoading(true);
@@ -791,8 +725,11 @@ export function CreateEmailTab({
 
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (sbToken) {
+        headers.Authorization = `Bearer ${sbToken}`;
         headers['x-supabase-token'] = sbToken;
       }
+
+      const confirmRef = `email-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
       const res = await fetch('/api/email/create-selected', {
         method: 'POST',
@@ -806,18 +743,55 @@ export function CreateEmailTab({
           displayName: fullName || undefined,
           accountMode,
           userId: walletUserId,
+          reference: confirmRef,
+          chargeFee: true,
         }),
-        signal: AbortSignal.timeout(9000),
+        signal: AbortSignal.timeout(10000),
       });
 
-      const parsed = await parseJsonResponse<TempEmailAccount & { error?: string }>(res);
+      const parsed = await parseJsonResponse<
+        TempEmailAccount & {
+          error?: string;
+          insufficient?: boolean;
+          balance?: number | null;
+          walletBalance?: number | null;
+          chargedAmount?: number;
+        }
+      >(res);
+
+      if (res.status === 402 || parsed.insufficient) {
+        const serverBal =
+          typeof parsed.balance === 'number' ? parsed.balance : effectiveBalance;
+        setLiveServerBalance(serverBal);
+        onWalletBalanceChange?.(serverBal);
+        const msg =
+          parsed.error ||
+          `Insufficient wallet balance (₦${serverBal.toLocaleString()}). Deposit at least ₦${CREATE_EMAIL_FEE_NGN} to continue.`;
+        setError(msg);
+        onShowToast(msg);
+        onOpenDeposit?.();
+        setCreatingFinal(false);
+        setIsBrowserLoading(false);
+        return;
+      }
+
       if (!res.ok || !parsed.address) {
         throw new Error(parsed.error || `Could not activate @${activeDomain} mailbox.`);
       }
 
       setBrowserProgress(100);
-      paidSessionRefCurrent.current = null;
-      setPaidSessionRef(null);
+
+      if (typeof parsed.walletBalance === 'number') {
+        setLiveServerBalance(parsed.walletBalance);
+        onWalletBalanceChange?.(parsed.walletBalance);
+      } else if (!isOwnerAdmin && (parsed.chargedAmount ?? CREATE_EMAIL_FEE_NGN) > 0) {
+        const nextBal = Math.max(
+          0,
+          effectiveBalance - (parsed.chargedAmount ?? CREATE_EMAIL_FEE_NGN)
+        );
+        setLiveServerBalance(nextBal);
+        onWalletBalanceChange?.(nextBal);
+      }
 
       const newAccount: TempEmailAccount = {
         id: parsed.id,
@@ -831,12 +805,14 @@ export function CreateEmailTab({
         displayName: parsed.displayName || fullName || undefined,
       };
 
-      onShowToast(`Mailbox active: ${newAccount.address}`);
+      const chargedAmt = parsed.chargedAmount ?? (isOwnerAdmin ? 0 : CREATE_EMAIL_FEE_NGN);
+      onShowToast(
+        chargedAmt > 0
+          ? `Mailbox active: ${newAccount.address} · ₦${chargedAmt} deducted`
+          : `Mailbox active: ${newAccount.address}`
+      );
       onComplete(newAccount);
     } catch (err) {
-      if (!isOwnerAdmin) {
-        await refundHeldCreateFee('Activation failed · ₦50 refunded to your wallet');
-      }
       setError(err instanceof Error ? err.message : `Could not finalize @${activeDomain} account`);
       setCreatingFinal(false);
       setIsBrowserLoading(false);
@@ -1448,18 +1424,14 @@ export function CreateEmailTab({
                     <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
                       Owner Free · ₦0
                     </span>
-                  ) : paidSessionRef ? (
-                    <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
-                      ₦{CREATE_EMAIL_FEE_NGN} Paid
-                    </span>
                   ) : (
-                    <span className="rounded-md bg-[#D4AF37]/15 px-2 py-0.5 text-[11px] font-extrabold text-[#8A6208] dark:text-[#F5D77A]">
-                      Fee: ₦{CREATE_EMAIL_FEE_NGN} on Next
+                    <span className="rounded-md bg-[#D4AF37]/15 px-2 py-0.5 text-[11px] font-extrabold text-[#8A6208] tabular-nums dark:text-[#F5D77A]">
+                      Fee: ₦{CREATE_EMAIL_FEE_NGN} on Confirm
                     </span>
                   )}
                 </div>
 
-                {!isOwnerAdmin && !paidSessionRef && effectiveBalance < CREATE_EMAIL_FEE_NGN && (
+                {!isOwnerAdmin && effectiveBalance < CREATE_EMAIL_FEE_NGN && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs">
                     <span className="font-semibold text-rose-700 dark:text-rose-200">
                       Insufficient balance (₦{effectiveBalance.toLocaleString()}). Deposit at least ₦
@@ -1469,7 +1441,7 @@ export function CreateEmailTab({
                       <button
                         type="button"
                         onClick={onOpenDeposit}
-                        className="rounded-lg bg-[#D4AF37] px-3 py-1 text-[11px] font-extrabold text-[#0A0906] hover:bg-[#E5C150] cursor-pointer"
+                        className="rounded-lg bg-[#D4AF37] px-3 py-1 text-[11px] font-extrabold text-[#0A0906] hover:bg-[#E5C150] whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         Top Up Wallet
                       </button>
@@ -1689,7 +1661,7 @@ export function CreateEmailTab({
                   <button
                     type="button"
                     onClick={() => navigateBrowserTo('birthdate')}
-                    disabled={chargingCreateFee}
+                    disabled={checkingStepBalance}
                     className="inline-flex min-h-[42px] items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold text-[#7B6F57] hover:bg-[#D4AF37]/10 dark:text-[#A89F8C]"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
@@ -1698,22 +1670,20 @@ export function CreateEmailTab({
                   <button
                     type="button"
                     onClick={() => void handleChooseNext()}
-                    disabled={!selectedOption || chargingCreateFee}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full bg-[#D4AF37] px-7 py-2.5 text-xs font-extrabold text-[#0A0906] hover:bg-[#E5C150] shadow-md disabled:opacity-60 cursor-pointer"
+                    disabled={!selectedOption || checkingStepBalance}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full bg-[#D4AF37] px-7 py-2.5 text-xs font-extrabold text-[#0A0906] hover:bg-[#E5C150] shadow-md disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    {chargingCreateFee ? (
+                    {checkingStepBalance ? (
                       <>
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Charging ₦{CREATE_EMAIL_FEE_NGN}...</span>
+                        <span>Checking...</span>
                       </>
                     ) : (
                       <>
                         <span>
                           {isOwnerAdmin
                             ? 'Next · Free'
-                            : paidSessionRef
-                              ? 'Next'
-                              : `Next · ₦${CREATE_EMAIL_FEE_NGN}`}
+                            : 'Next'}
                         </span>
                         <ArrowRight className="h-3.5 w-3.5" />
                       </>
@@ -1865,7 +1835,7 @@ export function CreateEmailTab({
                     type="button"
                     onClick={() => void handleAllowAndFinish()}
                     disabled={creatingFinal}
-                    className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-full bg-[#D4AF37] px-8 py-2.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] shadow-lg shadow-[#D4AF37]/25 disabled:opacity-60 cursor-pointer"
+                    className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-full bg-[#D4AF37] px-8 py-2.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] shadow-lg shadow-[#D4AF37]/25 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {creatingFinal ? (
                       <>
@@ -1875,7 +1845,11 @@ export function CreateEmailTab({
                     ) : (
                       <>
                         <Check className="h-4 w-4 stroke-[3]" />
-                        <span>Allow &amp; Confirm</span>
+                        <span>
+                          {isOwnerAdmin
+                            ? 'Allow & Confirm'
+                            : `Allow & Confirm · ₦${CREATE_EMAIL_FEE_NGN}`}
+                        </span>
                       </>
                     )}
                   </button>

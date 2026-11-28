@@ -5132,21 +5132,113 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     return normalizeCustomEmailUsername(`${fallbackFirst}.${fallbackLast}${uniqSuffix}`);
   }
 
+  const CREATE_EMAIL_FEE_NGN = 50;
+
   app.post('/api/email/create-selected', async (req, res) => {
+    let chargedUserId: string | null = null;
+    let chargedEmail: string | null = null;
+    let chargedRef: string | null = null;
+    let didChargeFee = false;
+
     try {
       const caller = await assertCallerNotModerated(req, res);
       if (!caller) return;
+
+      const rawUser =
+        typeof req.body?.username === 'string'
+          ? req.body.username
+          : typeof req.body?.address === 'string'
+            ? req.body.address
+            : '';
+      const normUsername = normalizeCustomEmailUsername(rawUser);
+      if (!isValidCustomEmailUsername(normUsername)) {
+        res.status(400).json({
+          error: `Invalid username. Use 3–30 characters (letters, numbers, dots, underscores, or hyphens) for @${CUSTOM_EMAIL_DOMAIN}.`,
+        });
+        return;
+      }
+
+      const cleanPassword =
+        typeof req.body?.password === 'string' ? req.body.password.trim() : '';
+      if (cleanPassword.length < 6) {
+        res.status(400).json({ error: 'Password must be at least 6 characters.' });
+        return;
+      }
+
+      const candidateAddress = `${normUsername}@${CUSTOM_EMAIL_DOMAIN}`;
+      if (await isEmailAddressClaimed(candidateAddress)) {
+        res.status(409).json({
+          error: `${candidateAddress} has already been created before (active or deleted) and cannot be reused.`,
+        });
+        return;
+      }
+
+      const effectiveUserId = normalizeWalletUserId(caller.userId || req.body?.userId);
+      const effectiveEmail =
+        caller.email ||
+        (typeof req.body?.email === 'string' && req.body.email.includes('@')
+          ? req.body.email.trim().toLowerCase()
+          : null);
+
+      let latestWalletBalance: number | null = null;
+      if (caller.ownerUnlimited) {
+        const bal = await getUserWalletBalance(effectiveUserId, effectiveEmail);
+        latestWalletBalance = bal.balance;
+      } else {
+        const rawRef =
+          typeof req.body?.reference === 'string' && req.body.reference.trim()
+            ? req.body.reference.trim()
+            : `email-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+        const debitResult = await adjustUserWalletBalance({
+          userId: effectiveUserId,
+          email: effectiveEmail,
+          deltaNgn: -CREATE_EMAIL_FEE_NGN,
+          reference: rawRef,
+          details: `Custom email: ${candidateAddress}`,
+        });
+        if (debitResult.insufficient) {
+          const curBal = Math.max(0, debitResult.balance ?? 0);
+          res.status(402).json({
+            insufficient: true,
+            balance: curBal,
+            required: CREATE_EMAIL_FEE_NGN,
+            error: `Insufficient wallet balance (₦${curBal.toLocaleString()}). You need ₦${CREATE_EMAIL_FEE_NGN} to create ${candidateAddress}.`,
+          });
+          return;
+        }
+        chargedUserId = effectiveUserId;
+        chargedEmail = effectiveEmail;
+        chargedRef = rawRef;
+        didChargeFee = true;
+        latestWalletBalance = debitResult.balance;
+      }
+
       const acct = await createCustomDomainMailbox({
-        usernameInput: typeof req.body?.username === 'string' ? req.body.username : undefined,
-        addressInput: typeof req.body?.address === 'string' ? req.body.address : undefined,
-        password: typeof req.body?.password === 'string' ? req.body.password : undefined,
+        usernameInput: normUsername,
+        addressInput: candidateAddress,
+        password: cleanPassword,
         displayName: typeof req.body?.displayName === 'string' ? req.body.displayName : undefined,
         accountMode: typeof req.body?.accountMode === 'string' ? req.body.accountMode : 'personal',
-        ownerUserId: typeof req.body?.userId === 'string' ? req.body.userId : undefined,
+        ownerUserId: effectiveUserId,
         source: 'create',
       });
-      res.json({ ...acct, ownerUnlimited: caller.ownerUnlimited });
+
+      res.json({
+        ...acct,
+        ownerUnlimited: caller.ownerUnlimited,
+        chargedAmount: didChargeFee ? CREATE_EMAIL_FEE_NGN : 0,
+        walletBalance: latestWalletBalance,
+      });
     } catch (err) {
+      if (didChargeFee && chargedUserId && chargedRef) {
+        await adjustUserWalletBalance({
+          userId: chargedUserId,
+          email: chargedEmail,
+          deltaNgn: CREATE_EMAIL_FEE_NGN,
+          reference: `refund-${chargedRef}`,
+          details: 'Refund failed custom email creation',
+        }).catch(() => undefined);
+      }
       const status = (err as { statusCode?: number }).statusCode || 400;
       res.status(status).json({
         error: err instanceof Error ? err.message : `Could not create @${CUSTOM_EMAIL_DOMAIN} mailbox`,
@@ -10159,6 +10251,61 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     return { error: first.error };
   }
 
+  async function resolveRegisteredUserByEmail(
+    sb: SupabaseClient,
+    rawEmail: string
+  ): Promise<{ id: string; email: string; fullName: string | null } | null> {
+    const cleanEmail = rawEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) return null;
+
+    try {
+      const { data: usersPage, error: listErr } = await sb.auth.admin.listUsers({
+        page: 1,
+        perPage: 500,
+      });
+      if (!listErr && Array.isArray(usersPage?.users)) {
+        const matched = usersPage.users.find(
+          (u) => (u.email || '').trim().toLowerCase() === cleanEmail
+        );
+        if (matched) {
+          const meta = (matched.user_metadata || {}) as Record<string, unknown>;
+          return {
+            id: matched.id,
+            email: (matched.email || cleanEmail).trim().toLowerCase(),
+            fullName:
+              typeof meta.full_name === 'string'
+                ? meta.full_name
+                : typeof meta.name === 'string'
+                  ? meta.name
+                  : null,
+          };
+        }
+      }
+    } catch {
+      // Fallback to wallets lookup below
+    }
+
+    try {
+      const safeLike = cleanEmail.replace(/[\\%_]/g, (m: string) => `\\${m}`);
+      const { data: walletMatch } = await sb
+        .from('wallets')
+        .select('user_id, email')
+        .ilike('email', safeLike)
+        .maybeSingle();
+      if (walletMatch?.user_id) {
+        return {
+          id: String(walletMatch.user_id),
+          email: String(walletMatch.email || cleanEmail).trim().toLowerCase(),
+          fullName: null,
+        };
+      }
+    } catch {
+      // Non-blocking
+    }
+
+    return null;
+  }
+
   async function lookupWalletEmail(sb: SupabaseClient | null, userId: string): Promise<string | null> {
     if (!sb || !userId || userId === 'default-wallet') return null;
     try {
@@ -10174,11 +10321,15 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     return null;
   }
 
-  async function getUserWalletBalance(userId: string): Promise<{
+  async function getUserWalletBalance(
+    userId: string,
+    fallbackEmail?: string | null
+  ): Promise<{
     balance: number | null;
     supabasePersisted: boolean;
   }> {
     const safeUserId = normalizeWalletUserId(userId);
+    const cleanEmail = fallbackEmail ? fallbackEmail.trim().toLowerCase() : null;
     const sb = getSupabaseServerClient();
     if (sb) {
       try {
@@ -10192,9 +10343,44 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           walletBalancesMap.set(safeUserId, numeric);
           return { balance: numeric, supabasePersisted: true };
         }
+        if (!error && !data && cleanEmail && cleanEmail.includes('@')) {
+          const safeLike = cleanEmail.replace(/[\\%_]/g, (m: string) => `\\${m}`);
+          const { data: byEmail } = await sb
+            .from('wallets')
+            .select('user_id, balance')
+            .ilike('email', safeLike)
+            .maybeSingle();
+          if (byEmail && typeof byEmail.balance !== 'undefined') {
+            const numeric = Math.max(0, Number(byEmail.balance) || 0);
+            walletBalancesMap.set(safeUserId, numeric);
+            if (
+              safeUserId !== 'default-wallet' &&
+              !safeUserId.startsWith('vbw-') &&
+              byEmail.user_id !== safeUserId
+            ) {
+              try {
+                await sb.from('wallets').upsert(
+                  {
+                    user_id: safeUserId,
+                    email: cleanEmail,
+                    balance: numeric,
+                    updated_at: new Date().toISOString(),
+                  },
+                  { onConflict: 'user_id' }
+                );
+              } catch {
+                // ignore wallet row migration error
+              }
+            }
+            return { balance: numeric, supabasePersisted: true };
+          }
+        }
         if (!error && !data) {
-          const memBal = walletBalancesMap.get(safeUserId) ?? 0;
-          return { balance: memBal, supabasePersisted: true };
+          if (walletBalancesMap.has(safeUserId)) {
+            const memBal = walletBalancesMap.get(safeUserId)!;
+            return { balance: memBal, supabasePersisted: true };
+          }
+          return { balance: 0, supabasePersisted: false };
         }
         if (error) {
           recordAppError({
@@ -10231,12 +10417,25 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     balance: number;
     supabasePersisted: boolean;
   }> {
-    const safeUserId = normalizeWalletUserId(params.userId);
+    let safeUserId = normalizeWalletUserId(params.userId);
     const amountNgn = Math.max(0, Math.round(params.amountNgn));
     const sb = getSupabaseServerClient();
-    const resolvedEmail =
+    let resolvedEmail =
       (params.email ? params.email.trim().toLowerCase() : null) ||
       (await lookupWalletEmail(sb, safeUserId));
+
+    if (
+      sb &&
+      resolvedEmail &&
+      (safeUserId === 'default-wallet' || safeUserId.startsWith('vbw-') || safeUserId.includes('@'))
+    ) {
+      const matched = await resolveRegisteredUserByEmail(sb, resolvedEmail);
+      if (matched) {
+        safeUserId = matched.id;
+        resolvedEmail = matched.email;
+      }
+    }
+
     const providerLabel = params.provider || (params.channel === 'test_credit' ? 'veribox_demo' : 'paystack');
     const detailsText =
       params.details ||
@@ -10259,7 +10458,10 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
             .select('balance')
             .eq('user_id', ownerId)
             .maybeSingle();
-          const currentBalance = Math.max(0, Number(walletRow?.balance ?? 0));
+          const currentBalance = Math.max(
+            0,
+            Number(walletRow?.balance ?? walletBalancesMap.get(ownerId) ?? 0)
+          );
           walletBalancesMap.set(ownerId, currentBalance);
           return {
             alreadyProcessed: true,
@@ -10269,11 +10471,64 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           };
         }
 
-        if (!txLookupErr) {
+        const existingMemBeforeDb = walletTxMap.get(params.reference);
+        if (existingMemBeforeDb) {
+          const bal = walletBalancesMap.get(existingMemBeforeDb.userId) ?? existingMemBeforeDb.amount;
+          return {
+            alreadyProcessed: true,
+            amount: existingMemBeforeDb.amount,
+            balance: bal,
+            supabasePersisted: true,
+          };
+        }
+
+        // Always read & credit the wallets row FIRST so tx-log schema glitches never block user funds
+        const { data: walletRow } = await sb
+          .from('wallets')
+          .select('balance, email')
+          .eq('user_id', safeUserId)
+          .maybeSingle();
+
+        const prevBal = Math.max(
+          0,
+          Number(walletRow?.balance ?? walletBalancesMap.get(safeUserId) ?? 0)
+        );
+        const newBal = prevBal + amountNgn;
+        const ownerEmail = resolvedEmail || (walletRow?.email ? String(walletRow.email) : null);
+
+        const { error: upsertErr } = await sb.from('wallets').upsert(
+          {
+            user_id: safeUserId,
+            email: ownerEmail,
+            balance: newBal,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id' }
+        );
+
+        if (!upsertErr) {
+          walletBalancesMap.set(safeUserId, newBal);
+          walletTxMap.set(params.reference, {
+            reference: params.reference,
+            userId: safeUserId,
+            email: ownerEmail,
+            amount: amountNgn,
+            status: 'success',
+            channel: params.channel || null,
+            provider: providerLabel,
+            txType: 'deposit',
+            senderUserId: null,
+            senderEmail: providerLabel === 'paystack' ? 'Paystack Checkout' : 'VeriBox Test Credit',
+            recipientUserId: safeUserId,
+            recipientEmail: ownerEmail,
+            details: detailsText,
+            createdAt: new Date().toISOString(),
+          });
+
           const { error: insertTxErr } = await insertWalletTransactionSafe(sb, {
             reference: params.reference,
             user_id: safeUserId,
-            email: resolvedEmail,
+            email: ownerEmail,
             amount: amountNgn,
             status: 'success',
             channel: params.channel || null,
@@ -10282,71 +10537,30 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
             sender_user_id: null,
             sender_email: providerLabel === 'paystack' ? 'Paystack Checkout' : 'VeriBox Test Credit',
             recipient_user_id: safeUserId,
-            recipient_email: resolvedEmail,
+            recipient_email: ownerEmail,
             details: detailsText,
           });
-
           if (insertTxErr) {
             recordAppError({
               source: 'wallet',
               code: insertTxErr.code || 'TX_INSERT',
-              message: `wallet_transactions deposit insert failed: ${insertTxErr.message}`,
-            });
-          } else {
-            const { data: walletRow } = await sb
-              .from('wallets')
-              .select('balance, email')
-              .eq('user_id', safeUserId)
-              .maybeSingle();
-
-            const prevBal = Math.max(
-              0,
-              Number(walletRow?.balance ?? walletBalancesMap.get(safeUserId) ?? 0)
-            );
-            const newBal = prevBal + amountNgn;
-
-            const { error: upsertErr } = await sb.from('wallets').upsert(
-              {
-                user_id: safeUserId,
-                email: resolvedEmail || walletRow?.email || null,
-                balance: newBal,
-                updated_at: new Date().toISOString(),
-              },
-              { onConflict: 'user_id' }
-            );
-
-            if (!upsertErr) {
-              walletBalancesMap.set(safeUserId, newBal);
-              walletTxMap.set(params.reference, {
-                reference: params.reference,
-                userId: safeUserId,
-                email: resolvedEmail,
-                amount: amountNgn,
-                status: 'success',
-                channel: params.channel || null,
-                provider: providerLabel,
-                txType: 'deposit',
-                senderUserId: null,
-                senderEmail: providerLabel === 'paystack' ? 'Paystack Checkout' : 'VeriBox Test Credit',
-                recipientUserId: safeUserId,
-                recipientEmail: resolvedEmail,
-                details: detailsText,
-                createdAt: new Date().toISOString(),
-              });
-              return {
-                alreadyProcessed: false,
-                amount: amountNgn,
-                balance: newBal,
-                supabasePersisted: true,
-              };
-            }
-            recordAppError({
-              source: 'wallet',
-              code: upsertErr.code || 'WALLET_UPSERT',
-              message: `wallets credit upsert failed: ${upsertErr.message}`,
+              message: `wallet_transactions deposit insert warning: ${insertTxErr.message}`,
             });
           }
+
+          return {
+            alreadyProcessed: false,
+            amount: amountNgn,
+            balance: newBal,
+            supabasePersisted: true,
+          };
         }
+
+        recordAppError({
+          source: 'wallet',
+          code: upsertErr.code || 'WALLET_UPSERT',
+          message: `wallets credit upsert failed: ${upsertErr.message}`,
+        });
       } catch (err) {
         recordAppError({
           source: 'wallet',
@@ -10416,7 +10630,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       (delta < 0
         ? ref.startsWith('order-')
           ? 'Private SMS number purchase'
-          : ref.startsWith('email-')
+          : ref.startsWith('email-') || ref.startsWith('create-email-')
             ? 'Custom @veribox.name.ng email creation'
             : 'VeriBox service charge'
         : 'Cancelled order wallet refund');
@@ -10573,8 +10787,12 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   });
 
   app.get('/api/wallet/balance', async (req, res) => {
-    const userId = normalizeWalletUserId(req.query.userId);
-    const { balance, supabasePersisted } = await getUserWalletBalance(userId);
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    const caller = await getVerifiedSupabaseBearerUser(req);
+    const userId = normalizeWalletUserId(caller?.id || req.query.userId);
+    const fallbackEmail =
+      caller?.email || (typeof req.query.email === 'string' ? req.query.email : null);
+    const { balance, supabasePersisted } = await getUserWalletBalance(userId, fallbackEmail);
     const reservedBalance = getPendingHoldTotalForUser(userId);
     const availableBalance =
       typeof balance === 'number' ? Math.max(0, balance - reservedBalance) : null;
@@ -10591,17 +10809,19 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   app.post('/api/wallet/initialize', async (req, res) => {
     const modCaller = await assertCallerNotModerated(req, res);
     if (!modCaller) return;
+    const caller = await getVerifiedSupabaseBearerUser(req);
     const amount = Number(req.body?.amount);
     if (!Number.isFinite(amount) || amount < 100) {
       res.status(400).json({ error: 'Minimum deposit is ₦100' });
       return;
     }
 
-    const userId = normalizeWalletUserId(req.body?.userId);
+    const userId = normalizeWalletUserId(caller?.id || modCaller.userId || req.body?.userId);
     const email =
-      typeof req.body?.email === 'string' && req.body.email.includes('@')
-        ? req.body.email.trim()
-        : 'customer@veribox.app';
+      caller?.email ||
+      (typeof req.body?.email === 'string' && req.body.email.includes('@')
+        ? req.body.email.trim().toLowerCase()
+        : 'customer@veribox.app');
 
     const secretKey = getPaystackSecretKey();
 
@@ -10744,6 +10964,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
   app.get('/api/wallet/verify/:reference', async (req, res) => {
     const reference = String(req.params.reference || '').trim();
+    const caller = await getVerifiedSupabaseBearerUser(req);
     const queryUserId = req.query.userId ? normalizeWalletUserId(req.query.userId) : null;
     if (!reference) {
       res.status(400).json({ error: 'Missing transaction reference' });
@@ -10761,8 +10982,12 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           .maybeSingle();
 
         if (existingTx) {
-          const ownerId = existingTx.user_id || queryUserId || 'default-wallet';
-          const { balance } = await getUserWalletBalance(ownerId);
+          const ownerId =
+            caller?.id || existingTx.user_id || queryUserId || 'default-wallet';
+          const { balance, supabasePersisted } = await getUserWalletBalance(
+            ownerId,
+            caller?.email || existingTx.email
+          );
           res.json({
             success: true,
             alreadyProcessed: true,
@@ -10771,7 +10996,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
             balance,
             channel: existingTx.channel,
             customer: existingTx.email,
-            supabasePersisted: true,
+            supabasePersisted,
             message: 'Deposit confirmed and synced to your wallet.',
           });
           return;
@@ -10844,12 +11069,15 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
       const creditedNaira = Math.round(data.data.amount / 100);
       const userId = normalizeWalletUserId(
-        queryUserId || data.data.metadata?.userId || data.data.customer?.email
+        caller?.id ||
+          (queryUserId && queryUserId !== 'default-wallet' ? queryUserId : null) ||
+          data.data.metadata?.userId ||
+          data.data.customer?.email
       );
 
       const creditResult = await creditUserWallet({
         userId,
-        email: data.data.customer?.email,
+        email: caller?.email || data.data.customer?.email,
         amountNgn: creditedNaira,
         reference: data.data.reference || reference,
         channel: data.data.channel,
@@ -11018,7 +11246,12 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       if (!recipientUserId && userId) recipientUserId = userId;
       if (!recipientEmail && resolvedOwnerEmail) recipientEmail = resolvedOwnerEmail;
       if (!senderEmail) {
-        senderEmail = provider === 'paystack' ? 'Paystack Checkout' : 'VeriBox Top-up';
+        senderEmail =
+          provider === 'veribox_owner_dash' || channel === 'owner_dash'
+            ? 'VeriBox Owner'
+            : provider === 'paystack'
+              ? 'Paystack Checkout'
+              : 'VeriBox Top-up';
       }
     } else if (txType === 'debit') {
       if (!senderUserId && userId) senderUserId = userId;
@@ -11598,6 +11831,166 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       const msg = err instanceof Error ? err.message : 'Failed to load transfer history';
       recordAppError({ source: 'wallet', code: 'ADMIN_TX_EX', message: msg });
       res.status(500).json({ error: msg, transfers: [] });
+    }
+  });
+
+  app.post('/api/admin/wallet/grant', async (req, res) => {
+    const verified = await verifyOwnerAdminRequest(req, res);
+    if (!verified) return;
+    const sb = verified.supabase;
+
+    const targetEmail =
+      typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const mode: 'add' | 'set' = req.body?.mode === 'set' ? 'set' : 'add';
+    const rawAmount = Math.round(Number(req.body?.amount));
+    const note =
+      typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 140) : '';
+
+    if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
+      res.status(400).json({ error: 'Enter a valid registered user email address.' });
+      return;
+    }
+
+    if (
+      !Number.isFinite(rawAmount) ||
+      (mode === 'add' && rawAmount < 1) ||
+      (mode === 'set' && rawAmount < 0) ||
+      rawAmount > 10000000
+    ) {
+      res.status(400).json({
+        error:
+          mode === 'set'
+            ? 'Balance must be between ₦0 and ₦10,000,000.'
+            : 'Coin amount to dash must be between ₦1 and ₦10,000,000.',
+      });
+      return;
+    }
+
+    try {
+      const targetUser = await resolveRegisteredUserByEmail(sb, targetEmail);
+      if (!targetUser) {
+        res.status(404).json({
+          error: `No registered VeriBox account found for ${targetEmail}. Ask them to sign in once first.`,
+        });
+        return;
+      }
+
+      const { data: walletRow, error: readErr } = await sb
+        .from('wallets')
+        .select('balance, email')
+        .eq('user_id', targetUser.id)
+        .maybeSingle();
+
+      if (readErr) {
+        recordAppError({
+          source: 'supabase',
+          code: readErr.code || 'ADMIN_GRANT_READ',
+          message: `Owner coin grant wallet read failed: ${readErr.message}`,
+        });
+        res.status(500).json({ error: `Could not read user wallet: ${readErr.message}` });
+        return;
+      }
+
+      const previousBalance = Math.max(
+        0,
+        Number(walletRow?.balance ?? walletBalancesMap.get(targetUser.id) ?? 0)
+      );
+      const newBalance = mode === 'set' ? rawAmount : previousBalance + rawAmount;
+      const delta = newBalance - previousBalance;
+      const createdAt = new Date().toISOString();
+      const reference = `dash-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+
+      const { error: upsertErr } = await sb.from('wallets').upsert(
+        {
+          user_id: targetUser.id,
+          email: targetUser.email,
+          balance: newBalance,
+          updated_at: createdAt,
+        },
+        { onConflict: 'user_id' }
+      );
+
+      if (upsertErr) {
+        recordAppError({
+          source: 'wallet',
+          code: upsertErr.code || 'ADMIN_GRANT_UPSERT',
+          message: `Owner coin grant upsert failed: ${upsertErr.message}`,
+        });
+        res.status(500).json({ error: `Could not update user wallet: ${upsertErr.message}` });
+        return;
+      }
+
+      walletBalancesMap.set(targetUser.id, newBalance);
+
+      const txType: TransferKind = delta < 0 ? 'debit' : 'deposit';
+      const txStatus = delta < 0 ? 'debit' : 'success';
+      const txAmount = Math.max(0, mode === 'add' ? rawAmount : Math.abs(delta));
+      const detailsText =
+        note ||
+        (mode === 'set'
+          ? `Owner updated wallet balance to ₦${newBalance.toLocaleString()}`
+          : `Owner dashed ₦${rawAmount.toLocaleString()} coins`);
+
+      const ownerUser = await resolveRegisteredUserByEmail(sb, verified.email);
+      const ownerSenderId = ownerUser?.id || null;
+
+      walletTxMap.set(reference, {
+        reference,
+        userId: targetUser.id,
+        email: targetUser.email,
+        amount: txAmount || newBalance,
+        status: txStatus,
+        channel: 'owner_dash',
+        provider: 'veribox_owner_dash',
+        txType,
+        senderUserId: ownerSenderId,
+        senderEmail: verified.email,
+        recipientUserId: targetUser.id,
+        recipientEmail: targetUser.email,
+        details: detailsText,
+        createdAt,
+      });
+
+      const { error: txErr } = await insertWalletTransactionSafe(sb, {
+        reference,
+        user_id: targetUser.id,
+        email: targetUser.email,
+        amount: txAmount || newBalance,
+        status: txStatus,
+        channel: 'owner_dash',
+        provider: 'veribox_owner_dash',
+        tx_type: txType,
+        sender_user_id: ownerSenderId,
+        sender_email: verified.email,
+        recipient_user_id: targetUser.id,
+        recipient_email: targetUser.email,
+        details: detailsText,
+      });
+
+      if (txErr) {
+        recordAppError({
+          source: 'wallet',
+          code: txErr.code || 'ADMIN_GRANT_TX',
+          message: `Owner coin grant tx log warning: ${txErr.message}`,
+        });
+      }
+
+      res.json({
+        ok: true,
+        reference,
+        userId: targetUser.id,
+        email: targetUser.email,
+        mode,
+        amount: rawAmount,
+        previousBalance,
+        balance: newBalance,
+        details: detailsText,
+        createdAt,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update user coins';
+      recordAppError({ source: 'wallet', code: 'ADMIN_GRANT_EX', message: msg });
+      res.status(500).json({ error: msg });
     }
   });
 

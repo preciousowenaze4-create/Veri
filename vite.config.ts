@@ -22,14 +22,6 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: [
-          'icon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-          'sw-notifications.js',
-        ],
         manifest: {
           id: '/',
           name: 'VeriBox',
@@ -39,7 +31,6 @@ export default defineConfig(() => {
           theme_color: '#0A0906',
           background_color: '#0A0906',
           display: 'standalone',
-          display_override: ['standalone'],
           orientation: 'portrait-primary',
           start_url: '/',
           scope: '/',
@@ -68,9 +59,10 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['**/pwa-*.png'],
           importScripts: ['/sw-notifications.js'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//, /^\/manifest\./],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,

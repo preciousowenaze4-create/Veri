@@ -2366,6 +2366,7 @@ export function createApiApp() {
 
   app.get('/manifest.json', (_req, res) => {
     res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.json({
       id: '/',
@@ -2375,7 +2376,6 @@ export function createApiApp() {
       start_url: '/',
       scope: '/',
       display: 'standalone',
-      display_override: ['standalone'],
       orientation: 'portrait-primary',
       prefer_related_applications: false,
       theme_color: '#0A0906',
@@ -2412,6 +2412,7 @@ export function createApiApp() {
     );
 
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
 
     if (!pkg || fingerprints.length === 0) {

@@ -8,9 +8,23 @@ interface PWAInstallButtonProps {
 
 const DISMISS_STORAGE_KEY = 'veribox_pwa_banner_dismissed_at';
 
+function buildChromeIntentHref(): string {
+  if (typeof window === 'undefined') return '#';
+  const host = window.location.host;
+  const path = window.location.pathname || '/';
+  const search = window.location.search || '';
+  return `intent://${host}${path}${search}#Intent;scheme=https;package=com.android.chrome;end`;
+}
+
 export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
-  const { isInstallable, isInstalled, isIOS, isAndroid, isInAppBrowser, install } =
-    usePWAInstall();
+  const {
+    isInstallable,
+    isInstalled,
+    isIOS,
+    isAndroid,
+    isInAppOrCustomTab,
+    install,
+  } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
@@ -26,7 +40,7 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
     }
   };
 
-  if (isInstallable) {
+  if (isInstallable && !isInAppOrCustomTab) {
     return (
       <button
         type="button"
@@ -66,7 +80,7 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
                   className="h-9 w-9 rounded-xl border border-[#D4AF37]/40"
                 />
                 <h3 className="font-display text-base font-bold text-[#1A160D] dark:text-[#FAF6EC]">
-                  Install VeriBox App
+                  Install VeriBox Full-Screen
                 </h3>
               </div>
               <button
@@ -91,38 +105,50 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
                   3. Tap <strong>Add</strong> to launch VeriBox full-screen with no browser bar.
                 </li>
               </ol>
-            ) : isInAppBrowser ? (
+            ) : isInAppOrCustomTab ? (
               <div className="mt-3 space-y-3">
                 <p className="text-xs leading-relaxed text-[#4F4736] dark:text-[#D5CCB8]">
-                  You are inside an in-app browser. In-app browsers only pin shortcuts with a browser icon badge. Open VeriBox in <strong>Google Chrome</strong> on Android to install the full standalone app:
+                  You are viewing VeriBox inside an in-app tab (which shows the top X/Share bar and creates shortcuts with a browser icon). Open in <strong>Google Chrome</strong> first to install the real standalone app:
                 </p>
                 <ol className="space-y-1.5 text-xs text-[#4F4736] dark:text-[#D5CCB8]">
-                  <li>1. Tap the <strong>⋮</strong> menu and choose <strong>Open in Chrome</strong>.</li>
-                  <li>2. In Chrome, tap <strong>Install VeriBox App</strong> (or <strong>⋮ → Install app</strong>).</li>
+                  <li>1. Tap <strong>Open in Chrome</strong> below (or tap <strong>⋮ → Open in Chrome</strong>).</li>
+                  <li>2. In Chrome, tap <strong>Install VeriBox App</strong> (or <strong>⋮ → Add to Home screen → Install</strong>).</li>
+                  <li>3. Wait ~5 seconds for Android to finish installing — it opens full-screen with no browser icon badge.</li>
                 </ol>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyUrl()}
-                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-2 text-xs font-bold text-[#8A6208] dark:text-[#F5D77A] cursor-pointer"
-                >
-                  {copiedUrl ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                  <span>{copiedUrl ? 'App Link Copied!' : 'Copy VeriBox Link for Chrome'}</span>
-                </button>
+                <div className="flex flex-col gap-2">
+                  {isAndroid && (
+                    <a
+                      href={buildChromeIntentHref()}
+                      className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#D4AF37] px-3 py-2 text-xs font-black text-[#0A0906] hover:bg-[#E5C150]"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      <span>Open in Chrome</span>
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyUrl()}
+                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3 py-2 text-xs font-bold text-[#8A6208] dark:text-[#F5D77A] cursor-pointer"
+                  >
+                    {copiedUrl ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    <span>{copiedUrl ? 'Link Copied! Paste in Chrome' : 'Copy App Link for Chrome'}</span>
+                  </button>
+                </div>
               </div>
             ) : isAndroid ? (
               <div className="mt-3 space-y-2.5 text-sm text-[#4F4736] dark:text-[#D5CCB8]">
                 <p className="text-xs leading-relaxed">
-                  Install VeriBox as a real Android app (no browser icon badge, no address bar):
+                  Install VeriBox as a real standalone Android app (no top bar, no browser icon badge):
                 </p>
                 <ol className="space-y-2 text-xs">
                   <li>
                     1. Tap Chrome’s <strong>⋮</strong> menu in the top corner.
                   </li>
                   <li>
-                    2. Tap <strong>Add to Home screen</strong> → choose <strong>Install</strong> (not “Create shortcut”).
+                    2. Tap <strong>Add to Home screen</strong> → choose <strong>Install</strong> (never “Create shortcut”).
                   </li>
                   <li>
-                    3. VeriBox installs into your Android app drawer and opens full-screen without browser controls.
+                    3. Wait a few seconds for Android to finish installing, then open VeriBox from your app drawer — no X/Share bar will appear.
                   </li>
                 </ol>
               </div>
@@ -151,7 +177,13 @@ export function PWAInstallButton({ compact = false }: PWAInstallButtonProps) {
 }
 
 export function AndroidInstallBanner() {
-  const { isInstallable, isInstalled, isAndroid, isInAppBrowser, install } = usePWAInstall();
+  const {
+    isInstallable,
+    isInstalled,
+    isAndroid,
+    isInAppOrCustomTab,
+    install,
+  } = usePWAInstall();
   const [dismissed, setDismissed] = useState(() => {
     try {
       const ts = Number(localStorage.getItem(DISMISS_STORAGE_KEY) || '0');
@@ -162,8 +194,10 @@ export function AndroidInstallBanner() {
   });
   const [copied, setCopied] = useState(false);
 
-  // Never show when already running as an installed PWA, TWA APK, or WebView APK
-  if (isInstalled || dismissed) return null;
+  // Never show when already running as a genuine standalone PWA or verified APK
+  if (isInstalled) return null;
+  // Always keep Custom Tab alert visible even if previously dismissed, so users stuck in X/Share mode see how to escape
+  if (!isInAppOrCustomTab && dismissed) return null;
   if (!isInstallable && !isAndroid) return null;
 
   const dismiss = () => {
@@ -174,11 +208,6 @@ export function AndroidInstallBanner() {
       // ignore
     }
   };
-
-  const openInChromeHref =
-    typeof window !== 'undefined'
-      ? `intent://${window.location.host}${window.location.pathname}${window.location.search}#Intent;scheme=https;package=com.android.chrome;end`
-      : '#';
 
   return (
     <div className="mx-auto w-full max-w-7xl px-3 pt-2.5 sm:px-6">
@@ -191,35 +220,25 @@ export function AndroidInstallBanner() {
           />
           <div className="min-w-0">
             <p className="text-xs font-extrabold text-[#F5D77A] truncate">
-              {isInAppBrowser ? 'Open in Chrome to Install App' : 'Install VeriBox Full-Screen App'}
+              {isInAppOrCustomTab
+                ? 'Open in Chrome to Hide Top Browser Bar'
+                : 'Install VeriBox Full-Screen App'}
             </p>
-            <p className="text-[11px] text-[#D5CCB8] truncate">
-              {isInstallable
-                ? 'Standalone Android app — no browser bar or browser icon badge'
-                : isInAppBrowser
-                  ? 'Avoids browser shortcut badge by installing cleanly in Chrome'
-                  : 'Use Chrome ⋮ → Install app for standalone full-screen mode'}
+            <p className="text-[11px] text-[#D5CCB8] leading-snug">
+              {isInAppOrCustomTab
+                ? 'This view is an in-app browser tab (X / Share bar). Open in Chrome → Install for true standalone app.'
+                : isInstallable
+                  ? 'Installs standalone with no browser icon badge or top bar'
+                  : 'In Chrome tap ⋮ → Add to Home screen → Install (not Create shortcut)'}
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {isInstallable ? (
-            <button
-              type="button"
-              onClick={() => void install()}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#D4AF37] px-3 py-1.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Install</span>
-            </button>
-          ) : isInAppBrowser ? (
+          {isInAppOrCustomTab ? (
             <a
-              href={openInChromeHref}
-              onClick={(e) => {
-                if (!isAndroid) {
-                  e.preventDefault();
-                }
+              href={buildChromeIntentHref()}
+              onClick={() => {
                 void navigator.clipboard?.writeText(window.location.origin).then(() => {
                   setCopied(true);
                   window.setTimeout(() => setCopied(false), 2000);
@@ -228,20 +247,31 @@ export function AndroidInstallBanner() {
               className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#D4AF37] px-3 py-1.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150]"
             >
               <ExternalLink className="h-3.5 w-3.5" />
-              <span>{copied ? 'Copied' : 'Chrome'}</span>
+              <span>{copied ? 'Copied' : 'Open Chrome'}</span>
             </a>
+          ) : isInstallable ? (
+            <button
+              type="button"
+              onClick={() => void install()}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#D4AF37] px-3 py-1.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Install</span>
+            </button>
           ) : (
             <PWAInstallButton compact />
           )}
 
-          <button
-            type="button"
-            onClick={dismiss}
-            aria-label="Dismiss install banner"
-            className="flex min-h-[36px] min-w-[32px] items-center justify-center rounded-lg text-[#A89F8C] hover:bg-white/10 cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          {!isInAppOrCustomTab && (
+            <button
+              type="button"
+              onClick={dismiss}
+              aria-label="Dismiss install banner"
+              className="flex min-h-[36px] min-w-[32px] items-center justify-center rounded-lg text-[#A89F8C] hover:bg-white/10 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
       </div>
     </div>

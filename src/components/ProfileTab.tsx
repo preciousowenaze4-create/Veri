@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, useRef, type FormEvent } from 'react';
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -39,6 +39,8 @@ import {
   Trash2,
   User,
   UserCheck,
+  Video,
+  Upload,
   Wallet,
   XCircle,
 } from 'lucide-react';
@@ -70,6 +72,9 @@ interface ProfileTabProps {
   userEmail?: string | null;
   userName?: string | null;
   avatarUrl?: string | null;
+  customBackground?: { url: string; type: 'video' | 'image' } | null;
+  onSaveCustomBackground?: (bg: { url: string; type: 'video' | 'image' } | null) => void;
+  onShowToast?: (msg: string) => void;
   activeEmail: TempEmailAccount | null;
   savedEmails: TempEmailAccount[];
   savedNumbers: PhoneNumberEntry[];
@@ -245,10 +250,51 @@ export function ProfileTab({
   androidApkConfig,
   onSaveAndroidApkConfig,
   onPublishAppRelease,
+  customBackground,
+  onSaveCustomBackground,
+  onShowToast,
 }: ProfileTabProps) {
   const [subTab, setSubTab] = useState<ProfileSubTab>(
     initialSubTab === 'admin' && isOwnerAdmin ? 'admin' : initialSubTab
   );
+
+  const backgroundFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [bgUploading, setBgUploading] = useState<boolean>(false);
+
+  const handleUploadBackgroundFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (!file.type.startsWith('video/') && !file.type.startsWith('image/')) {
+      onShowToast?.('Please choose a valid video or picture');
+      return;
+    }
+
+    setBgUploading(true);
+    try {
+      const isVideo = file.type.startsWith('video/');
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        if (typeof reader.result === 'string') {
+          onSaveCustomBackground?.({
+            url: reader.result,
+            type: isVideo ? 'video' : 'image',
+          });
+          onShowToast?.(isVideo ? 'Background video applied & saved!' : 'Background image applied & saved!');
+        }
+        setBgUploading(false);
+      };
+      reader.onerror = () => {
+        setBgUploading(false);
+        onShowToast?.('Failed to read file');
+      };
+      reader.readAsDataURL(file);
+    } catch {
+      setBgUploading(false);
+      onShowToast?.('Could not upload background file');
+    }
+  };
 
   // Sync if caller explicitly switches into Profile -> Admin (e.g. from an alert)
   useEffect(() => {
@@ -639,7 +685,7 @@ export function ProfileTab({
         <div className="space-y-4">
           {/* Centered Profile Card */}
           <section className="rounded-2xl border border-[#D4AF37]/25 bg-white px-5 py-6 text-center dark:bg-[#14120D]">
-            <div className="mx-auto flex h-16 w-16 items-center justify-center overflow-hidden rounded-full border-2 border-[#D4AF37] bg-[#14120D] text-[#F5D77A] shadow-md">
+            <div className="relative mx-auto flex h-16 w-16 items-center justify-center overflow-hidden rounded-full border-2 border-[#D4AF37] bg-[#14120D] text-[#F5D77A] shadow-md group">
               {isAuthenticated && avatarUrl ? (
                 <img
                   src={avatarUrl}
@@ -650,6 +696,14 @@ export function ProfileTab({
               ) : (
                 <User className="h-7 w-7" />
               )}
+              <button
+                type="button"
+                onClick={() => backgroundFileInputRef.current?.click()}
+                title="Upload background video or picture"
+                className="absolute inset-0 flex items-center justify-center bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity text-white cursor-pointer"
+              >
+                <Video className="h-5 w-5 text-[#F5D77A]" />
+              </button>
             </div>
 
             <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
@@ -682,6 +736,73 @@ export function ProfileTab({
               />
               <span>{isAuthenticated ? 'Supabase · Active' : 'Sign in to sync'}</span>
             </div>
+          </section>
+
+          {/* Full-Screen Background Video & Picture Studio */}
+          <section className="rounded-2xl border border-[#D4AF37]/30 bg-white p-5 text-left shadow-sm dark:bg-[#14120D]">
+            <div className="flex items-center justify-between gap-3 mb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#D4AF37]/15 text-[#8A6208] dark:text-[#F5D77A]">
+                  <Video className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="font-display text-sm font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+                    Background Video &amp; Picture Studio
+                  </h3>
+                  <p className="text-[11px] text-[#6E6552] dark:text-[#A89F8C]">
+                    Upload a video or picture to play full screen across the app background
+                  </p>
+                </div>
+              </div>
+
+              {customBackground && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSaveCustomBackground?.(null);
+                    onShowToast?.('Custom background removed');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-500/20 cursor-pointer dark:text-rose-300"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Remove</span>
+                </button>
+              )}
+            </div>
+
+            <input
+              ref={backgroundFileInputRef}
+              type="file"
+              accept="video/*,image/*"
+              className="hidden"
+              onChange={handleUploadBackgroundFile}
+            />
+
+            <button
+              type="button"
+              disabled={bgUploading}
+              onClick={() => backgroundFileInputRef.current?.click()}
+              className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#D4AF37]/40 bg-[#FAF7F0] px-4 py-3 text-xs font-extrabold text-[#8A6208] hover:bg-[#D4AF37]/10 transition-colors cursor-pointer dark:bg-[#0B0A07] dark:text-[#F5D77A]"
+            >
+              {bgUploading ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Processing upload...</span>
+                </>
+              ) : (
+                <>
+                  <Upload className="h-4 w-4" />
+                  <span>{customBackground ? 'Change Background Video / Picture' : 'Upload Background Video or Picture'}</span>
+                </>
+              )}
+            </button>
+
+            {customBackground && (
+              <div className="mt-2.5 flex items-center justify-between rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3 py-2 text-xs font-bold text-emerald-800 dark:text-emerald-300">
+                <span className="truncate">Active: {customBackground.type === 'video' ? 'Full-screen background video playing' : 'Custom picture background'}</span>
+                <span className="shrink-0 rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px]">Saved</span>
+              </div>
+            )}
           </section>
 
           {/* Compact Account Settings & Saved Items */}

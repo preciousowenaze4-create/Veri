@@ -300,6 +300,30 @@ export default function App() {
   const lastAlertedSignatureRef = useRef<string>('');
   const dismissedAlertSignatureRef = useRef<string>('');
 
+  const [customBackground, setCustomBackground] = useState<{
+    url: string;
+    type: 'video' | 'image';
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem('veribox_custom_background_v1');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      if (customBackground) {
+        localStorage.setItem('veribox_custom_background_v1', JSON.stringify(customBackground));
+      } else {
+        localStorage.removeItem('veribox_custom_background_v1');
+      }
+    } catch {
+      // Non-blocking
+    }
+  }, [customBackground]);
+
   // Private Numbers Flow state (Setup -> Active Receiver -> History)
   const [services, setServices] = useState<NumberServiceOption[]>(DEFAULT_SERVICES);
   const [selectedService, setSelectedService] = useState<NumberServiceOption | null>(null);
@@ -3615,8 +3639,32 @@ export default function App() {
   const unreadEmailCount = emailMessages.filter((m) => !m.seen).length;
 
   return (
-    <div className="flex min-h-dvh w-full flex-col bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC]">
-      <TopBar
+    <div className="relative min-h-dvh w-full flex flex-col bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC] overflow-x-hidden">
+      {/* Full-Screen Custom Background Video or Picture */}
+      {customBackground && (
+        <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-black">
+          {customBackground.type === 'video' ? (
+            <video
+              src={customBackground.url}
+              autoPlay
+              loop
+              muted
+              playsInline
+              className="absolute inset-0 h-full w-full object-cover opacity-85"
+            />
+          ) : (
+            <img
+              src={customBackground.url}
+              alt="Custom Background"
+              className="absolute inset-0 h-full w-full object-cover opacity-85"
+            />
+          )}
+          <div className="absolute inset-0 bg-[#0A0906]/60 backdrop-blur-[1px]" />
+        </div>
+      )}
+
+      <div className="relative z-10 flex flex-col flex-1 w-full">
+        <TopBar
         isAuthenticated={isAuthenticated}
         userEmail={authUser?.email ?? null}
         userName={
@@ -4314,6 +4362,9 @@ export default function App() {
             androidApkConfig={isOwnerAdmin ? androidApkConfig : undefined}
             onSaveAndroidApkConfig={isOwnerAdmin ? handleSaveAndroidApkConfig : undefined}
             onPublishAppRelease={isOwnerAdmin ? handlePublishAppRelease : undefined}
+            customBackground={customBackground}
+            onSaveCustomBackground={setCustomBackground}
+            onShowToast={showToast}
           />
         )}
       </main>
@@ -4339,6 +4390,7 @@ export default function App() {
       />
         </>
       )}
+      </div>
     </div>
   );
 }

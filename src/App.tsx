@@ -3639,7 +3639,10 @@ export default function App() {
   const unreadEmailCount = emailMessages.filter((m) => !m.seen).length;
 
   return (
-    <div className="relative min-h-dvh w-full flex flex-col bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC] overflow-x-hidden">
+    <div
+      data-custom-bg={Boolean(customBackground)}
+      className="relative min-h-dvh w-full flex flex-col bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC] overflow-x-hidden"
+    >
       {/* Full-Screen Custom Background Video or Picture */}
       {customBackground && (
         <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-black">

@@ -56,3 +56,24 @@
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+
+/* Custom background video/picture active mode: ultra-transparent glass cards */
+[data-custom-bg="true"] .bg-white,
+[data-custom-bg="true"] .dark\:bg-\[\#14120D\],
+[data-custom-bg="true"] .bg-\[\#14120D\],
+[data-custom-bg="true"] .bg-\[\#FAF7F0\] {
+  background-color: rgba(10, 9, 6, 0.28) !important;
+  backdrop-filter: blur(14px) !important;
+  -webkit-backdrop-filter: blur(14px) !important;
+  border-color: rgba(212, 175, 55, 0.32) !important;
+}
+
+[data-custom-bg="true"] .bg-white\/80,
+[data-custom-bg="true"] .bg-white\/95,
+[data-custom-bg="true"] .dark\:bg-\[\#0A0906\]\/75,
+[data-custom-bg="true"] .dark\:bg-\[\#0A0906\]\/80,
+[data-custom-bg="true"] .dark\:bg-\[\#0A0906\]\/95 {
+  background-color: rgba(10, 9, 6, 0.4) !important;
+  backdrop-filter: blur(14px) !important;
+  -webkit-backdrop-filter: blur(14px) !important;
+}

@@ -3650,16 +3650,16 @@ export default function App() {
               loop
               muted
               playsInline
-              className="absolute inset-0 h-full w-full object-cover opacity-85"
+              className="absolute inset-0 h-full w-full object-cover"
             />
           ) : (
             <img
               src={customBackground.url}
               alt="Custom Background"
-              className="absolute inset-0 h-full w-full object-cover opacity-85"
+              className="absolute inset-0 h-full w-full object-cover"
             />
           )}
-          <div className="absolute inset-0 bg-[#0A0906]/60 backdrop-blur-[1px]" />
+          <div className="absolute inset-0 bg-black/15" />
         </div>
       )}
 

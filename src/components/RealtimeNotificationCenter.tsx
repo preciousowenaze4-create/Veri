@@ -1,6 +1,126 @@
-import { ArrowRight, Check, Copy, Mail, Phone, Rocket, Wallet, X } from 'lucide-react';
-import { useState } from 'react';
-import type { RealtimeNotificationItem } from '../utils/realtimeNotifications';
+import { ArrowRight, BellRing, Check, Copy, Mail, Phone, Rocket, Volume2, Wallet, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  getNotificationPermission,
+  requestPhoneNotificationsNow,
+  type RealtimeNotificationItem,
+} from '../utils/realtimeNotifications';
+
+interface PhoneNotificationAccessBannerProps {
+  userId?: string | null;
+  email?: string | null;
+  getAccessToken: () => Promise<string | null>;
+  onResult?: (granted: boolean, message: string) => void;
+}
+
+export function PhoneNotificationAccessBanner({
+  userId,
+  email,
+  getAccessToken,
+  onResult,
+}: PhoneNotificationAccessBannerProps) {
+  const [permission, setPermission] = useState(() => getNotificationPermission());
+  const [busy, setBusy] = useState(false);
+  const [dismissedDenied, setDismissedDenied] = useState(false);
+
+  useEffect(() => {
+    const refresh = () => {
+      setPermission(getNotificationPermission());
+    };
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, []);
+
+  if (permission === 'unsupported' || permission === 'granted') {
+    return null;
+  }
+
+  if (permission === 'denied' && dismissedDenied) {
+    return null;
+  }
+
+  const handleEnableClick = async () => {
+    setBusy(true);
+    try {
+      const accessToken = await getAccessToken().catch(() => null);
+      const res = await requestPhoneNotificationsNow({
+        userId,
+        email,
+        accessToken,
+      });
+      setPermission(res.permission);
+      if (res.permission === 'granted') {
+        onResult?.(
+          true,
+          'Phone notifications enabled! Incoming codes, emails, and updates will pop up and sound on your phone.'
+        );
+      } else if (res.permission === 'denied') {
+        onResult?.(
+          false,
+          'Notification access is blocked in browser/phone settings. Allow notifications in site/app settings to hear alerts.'
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mx-auto mt-2.5 w-full max-w-7xl px-3 sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[#D4AF37]/45 bg-[#14110A] px-3.5 py-2.5 text-[#FAF6EC] shadow-md">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#D4AF37]/20 text-[#F5D77A]">
+            {permission === 'denied' ? (
+              <BellRing className="h-4 w-4 text-amber-400" />
+            ) : (
+              <Volume2 className="h-4 w-4" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-extrabold text-[#F5D77A]">
+              {permission === 'denied'
+                ? 'Phone Notifications Blocked'
+                : 'Turn On Phone Screen & Sound Alerts'}
+            </p>
+            <p className="text-[11px] leading-snug text-[#D5CCB8]">
+              {permission === 'denied'
+                ? 'Open browser/Android App Info -> Notifications and allow VeriBox so codes pop up and ring on your phone.'
+                : 'Allow real phone notifications so SMS codes, emails & app updates pop up and ring like WhatsApp even when minimized.'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {permission === 'default' && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleEnableClick()}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#D4AF37] px-3.5 py-1.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] disabled:opacity-60 cursor-pointer"
+            >
+              <BellRing className="h-3.5 w-3.5" />
+              <span>{busy ? 'Enabling...' : 'Allow Notifications'}</span>
+            </button>
+          )}
+          {permission === 'denied' && (
+            <button
+              type="button"
+              onClick={() => setDismissedDenied(true)}
+              aria-label="Dismiss notification hint"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#D5CCB8] hover:bg-white/10 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 interface RealtimeNotificationCenterProps {
   items: RealtimeNotificationItem[];

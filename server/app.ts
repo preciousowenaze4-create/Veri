@@ -9,6 +9,13 @@ import express from 'express';
 import { GoogleGenAI, Type, type GenerateContentResponse } from '@google/genai';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Resend } from 'resend';
+import * as webpushNs from 'web-push';
+import type webpushDefaultType from 'web-push';
+
+const webpush = (
+  (webpushNs as unknown as { default?: typeof webpushDefaultType }).default ||
+  (webpushNs as unknown as typeof webpushDefaultType)
+);
 
 const USER_AGENT =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
@@ -2443,6 +2450,117 @@ export function createApiApp() {
     });
   });
 
+  app.get('/api/push/vapid-public-key', async (_req, res) => {
+    try {
+      const keys = await ensureVapidKeys();
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.json({ publicKey: keys.publicKey });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to initialize push keys',
+      });
+    }
+  });
+
+  app.post('/api/push/subscribe', async (req, res) => {
+    const rawSub = req.body?.subscription as
+      | { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown } }
+      | undefined;
+    const endpoint = typeof rawSub?.endpoint === 'string' ? rawSub.endpoint.trim() : '';
+    const p256dh = typeof rawSub?.keys?.p256dh === 'string' ? rawSub.keys.p256dh.trim() : '';
+    const auth = typeof rawSub?.keys?.auth === 'string' ? rawSub.keys.auth.trim() : '';
+
+    if (!endpoint || !p256dh || !auth || endpoint.length > 2048) {
+      res.status(400).json({ error: 'Valid Web Push subscription endpoint and keys are required.' });
+      return;
+    }
+
+    let parsedUrl: URL | null = null;
+    try {
+      parsedUrl = new URL(endpoint);
+    } catch {
+      parsedUrl = null;
+    }
+    if (!parsedUrl || parsedUrl.protocol !== 'https:') {
+      res.status(400).json({ error: 'Push subscription endpoint must use HTTPS.' });
+      return;
+    }
+
+    const bearerUser = await getVerifiedSupabaseBearerUser(req);
+    const bodyUserId =
+      typeof req.body?.userId === 'string' && req.body.userId.trim()
+        ? normalizeWalletUserId(req.body.userId)
+        : null;
+    const bodyEmail =
+      typeof req.body?.email === 'string' && req.body.email.includes('@')
+        ? req.body.email.trim().toLowerCase().slice(0, 160)
+        : null;
+
+    const resolvedUserId = bearerUser?.id || (bodyUserId && bodyUserId !== 'default-wallet' ? bodyUserId : null);
+    const resolvedEmail = bearerUser?.email || bodyEmail || null;
+    const id = hashPushEndpoint(endpoint);
+    const existing = pushSubscriptionsMap.get(id);
+    const nowIso = new Date().toISOString();
+
+    const record: PushSubscriptionRecord = {
+      id,
+      endpoint,
+      keys: { p256dh, auth },
+      userId: resolvedUserId || existing?.userId || null,
+      email: resolvedEmail || existing?.email || null,
+      userAgent:
+        typeof req.headers['user-agent'] === 'string'
+          ? req.headers['user-agent'].slice(0, 180)
+          : existing?.userAgent || null,
+      createdAt: existing?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+
+    await savePushSubscriptionToDb(record);
+    res.json({ ok: true, id: record.id });
+  });
+
+  app.post('/api/push/unsubscribe', async (req, res) => {
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+    if (!endpoint) {
+      res.status(400).json({ error: 'Push endpoint is required.' });
+      return;
+    }
+    const id = hashPushEndpoint(endpoint);
+    await removePushSubscription(id);
+    res.json({ ok: true });
+  });
+
+  app.post('/api/push/test', async (req, res) => {
+    const bearerUser = await getVerifiedSupabaseBearerUser(req);
+    const bodyUserId =
+      typeof req.body?.userId === 'string' && req.body.userId.trim()
+        ? normalizeWalletUserId(req.body.userId)
+        : null;
+    const bodyEmail =
+      typeof req.body?.email === 'string' && req.body.email.includes('@')
+        ? req.body.email.trim().toLowerCase()
+        : null;
+    const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint.trim() : '';
+
+    const userIds = [bearerUser?.id, bodyUserId].filter(Boolean) as string[];
+    const emails = [bearerUser?.email, bodyEmail].filter(Boolean) as string[];
+    const extraEndpointId = endpoint ? hashPushEndpoint(endpoint) : null;
+
+    const result = await sendWebPushToTargets({
+      userIds,
+      emails,
+      extraSubscriptionIds: extraEndpointId ? [extraEndpointId] : [],
+      title: 'VeriBox Notifications Active',
+      body: 'Real-time SMS codes, inbox emails, and app updates will now pop up and ring on your phone.',
+      tag: `veribox-test-${Date.now()}`,
+      url: '/',
+      data: { kind: 'wallet', targetTab: 'home' },
+    });
+
+    res.json({ ok: true, sent: result.sent, removed: result.removed });
+  });
+
   app.get('/api/sms/links', (_req, res) => {
     res.json({ links: FREE_SMS_DIRECTORY });
   });
@@ -3003,6 +3121,27 @@ export function createApiApp() {
     notes: 'Fresh improvements and updates are live. Tap to enter the upgraded app.',
     releasedAt: null,
   };
+  interface PushSubscriptionRecord {
+    id: string;
+    endpoint: string;
+    keys: {
+      p256dh: string;
+      auth: string;
+    };
+    userId: string | null;
+    email: string | null;
+    userAgent: string | null;
+    createdAt: string;
+    updatedAt: string;
+  }
+  const pushSubscriptionsMap = new Map<string, PushSubscriptionRecord>();
+  const notifiedSmsPushOrderIds = new Set<number>();
+  const activeSmsPushWatchers = new Map<number, ReturnType<typeof setTimeout>>();
+  let vapidKeysConfig: {
+    publicKey: string;
+    privateKey: string;
+    subject: string;
+  } | null = null;
   let cachedDistBuildId: string | null = null;
   function getServerBuildId(): string {
     const envBuild = (
@@ -3030,6 +3169,386 @@ export function createApiApp() {
     return 'dev-local';
   }
   let moderationDbHydratedAt = 0;
+
+  function hashPushEndpoint(endpoint: string): string {
+    return crypto.createHash('sha256').update(endpoint).digest('hex').slice(0, 24);
+  }
+
+  function getVapidSubject(): string {
+    const raw = (process.env.VAPID_SUBJECT || '').trim();
+    if (raw.startsWith('mailto:') || raw.startsWith('https://')) return raw;
+    return 'mailto:support@veribox.name.ng';
+  }
+
+  async function persistVapidKeysToDb(keys: {
+    publicKey: string;
+    privateKey: string;
+    subject: string;
+  }): Promise<void> {
+    const sb = getSupabaseServerClient();
+    if (!sb) return;
+    try {
+      await sb.from('user_moderation').upsert(
+        {
+          user_id: 'vapid_keys:config',
+          email: null,
+          status: 'meta',
+          reason: JSON.stringify(keys),
+          updated_by: 'push-system',
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
+    } catch {
+      // non-blocking
+    }
+  }
+
+  async function ensureVapidKeys(): Promise<{
+    publicKey: string;
+    privateKey: string;
+    subject: string;
+  }> {
+    const envPub = (process.env.VAPID_PUBLIC_KEY || '').trim();
+    const envPriv = (process.env.VAPID_PRIVATE_KEY || '').trim();
+    const subject = getVapidSubject();
+
+    if (envPub && envPriv) {
+      vapidKeysConfig = { publicKey: envPub, privateKey: envPriv, subject };
+      webpush.setVapidDetails(subject, envPub, envPriv);
+      return vapidKeysConfig;
+    }
+
+    if (!vapidKeysConfig) {
+      await hydrateModerationFromDb(false);
+    }
+
+    if (vapidKeysConfig?.publicKey && vapidKeysConfig?.privateKey) {
+      webpush.setVapidDetails(
+        vapidKeysConfig.subject || subject,
+        vapidKeysConfig.publicKey,
+        vapidKeysConfig.privateKey
+      );
+      return vapidKeysConfig;
+    }
+
+    const generated = webpush.generateVAPIDKeys();
+    vapidKeysConfig = {
+      publicKey: generated.publicKey,
+      privateKey: generated.privateKey,
+      subject,
+    };
+    webpush.setVapidDetails(subject, generated.publicKey, generated.privateKey);
+    await persistVapidKeysToDb(vapidKeysConfig);
+    return vapidKeysConfig;
+  }
+
+  async function savePushSubscriptionToDb(record: PushSubscriptionRecord): Promise<void> {
+    pushSubscriptionsMap.set(record.id, record);
+    const sb = getSupabaseServerClient();
+    if (!sb) return;
+    try {
+      await sb.from('user_moderation').upsert(
+        {
+          user_id: `push_sub:${record.id}`,
+          email: record.email || null,
+          status: 'meta',
+          reason: JSON.stringify(record),
+          updated_by: record.userId || 'push-client',
+          updated_at: record.updatedAt,
+        },
+        { onConflict: 'user_id' }
+      );
+    } catch {
+      // non-blocking
+    }
+  }
+
+  async function removePushSubscription(id: string): Promise<void> {
+    pushSubscriptionsMap.delete(id);
+    const sb = getSupabaseServerClient();
+    if (!sb) return;
+    try {
+      await sb.from('user_moderation').delete().eq('user_id', `push_sub:${id}`);
+    } catch {
+      // non-blocking
+    }
+  }
+
+  async function sendWebPushToTargets(params: {
+    userIds?: Array<string | null | undefined>;
+    emails?: Array<string | null | undefined>;
+    extraSubscriptionIds?: string[];
+    broadcastAll?: boolean;
+    title: string;
+    body: string;
+    tag: string;
+    url?: string;
+    requireInteraction?: boolean;
+    data?: Record<string, unknown>;
+  }): Promise<{ sent: number; removed: number }> {
+    let keys: { publicKey: string; privateKey: string; subject: string };
+    try {
+      keys = await ensureVapidKeys();
+    } catch {
+      return { sent: 0, removed: 0 };
+    }
+
+    await hydrateModerationFromDb(false);
+    if (pushSubscriptionsMap.size === 0) {
+      return { sent: 0, removed: 0 };
+    }
+
+    const targetUserIds = new Set(
+      (params.userIds || [])
+        .map((v) => (v ? normalizeWalletUserId(v) : ''))
+        .filter((v) => Boolean(v) && v !== 'default-wallet')
+    );
+    const targetEmails = new Set(
+      (params.emails || [])
+        .map((v) => (v ? String(v).trim().toLowerCase() : ''))
+        .filter((v) => v.includes('@'))
+    );
+    const extraIds = new Set((params.extraSubscriptionIds || []).filter(Boolean));
+
+    const recipients: PushSubscriptionRecord[] = [];
+    for (const rec of pushSubscriptionsMap.values()) {
+      if (params.broadcastAll) {
+        recipients.push(rec);
+        continue;
+      }
+      if (extraIds.has(rec.id)) {
+        recipients.push(rec);
+        continue;
+      }
+      const recUid = rec.userId ? normalizeWalletUserId(rec.userId) : '';
+      const recEmail = rec.email ? rec.email.trim().toLowerCase() : '';
+      if ((recUid && targetUserIds.has(recUid)) || (recEmail && targetEmails.has(recEmail))) {
+        recipients.push(rec);
+      }
+    }
+
+    if (recipients.length === 0) {
+      return { sent: 0, removed: 0 };
+    }
+
+    const payload = JSON.stringify({
+      title: params.title,
+      body: params.body,
+      tag: params.tag,
+      url: params.url || '/',
+      requireInteraction: Boolean(params.requireInteraction),
+      data: {
+        url: params.url || '/',
+        ...(params.data || {}),
+      },
+    });
+
+    let sent = 0;
+    let removed = 0;
+    await Promise.all(
+      recipients.map(async (rec) => {
+        try {
+          await webpush.sendNotification(
+            {
+              endpoint: rec.endpoint,
+              keys: rec.keys,
+            },
+            payload,
+            {
+              TTL: 60 * 60,
+              urgency: 'high',
+              vapidDetails: {
+                subject: keys.subject,
+                publicKey: keys.publicKey,
+                privateKey: keys.privateKey,
+              },
+            }
+          );
+          sent += 1;
+        } catch (err) {
+          const statusCode = Number((err as { statusCode?: number })?.statusCode || 0);
+          if (statusCode === 404 || statusCode === 410) {
+            removed += 1;
+            await removePushSubscription(rec.id);
+          }
+        }
+      })
+    );
+
+    return { sent, removed };
+  }
+
+  function triggerSmsPushNotificationOnce(params: {
+    orderId: number;
+    userId?: string | null;
+    email?: string | null;
+    serviceName?: string;
+    phone?: string;
+    smsList?: SmsMessageEntry[];
+    chargedAmount?: number;
+  }): void {
+    if (!params.orderId || notifiedSmsPushOrderIds.has(params.orderId)) return;
+    const smsArr = Array.isArray(params.smsList) ? params.smsList : [];
+    if (smsArr.length === 0) return;
+    notifiedSmsPushOrderIds.add(params.orderId);
+
+    const latest = smsArr[smsArr.length - 1];
+    const otp =
+      (latest?.otp ? String(latest.otp).trim() : '') ||
+      (latest?.text ? latest.text.match(/\b(\d{4,8})\b/)?.[1] || '' : '');
+    const svc = params.serviceName || 'Verification';
+    const phone = params.phone || `#${params.orderId}`;
+    const chargedNote =
+      params.chargedAmount && params.chargedAmount > 0
+        ? ` · ₦${params.chargedAmount.toLocaleString()} deducted`
+        : '';
+
+    void sendWebPushToTargets({
+      userIds: [params.userId],
+      emails: [params.email],
+      title: `${svc} Code Received`,
+      body: otp
+        ? `Code ${otp} arrived on ${phone}${chargedNote}`
+        : `New SMS arrived on ${phone}${chargedNote}`,
+      tag: `veribox-sms-${params.orderId}`,
+      url: '/',
+      requireInteraction: true,
+      data: {
+        kind: 'sms',
+        targetTab: 'numbers',
+        orderId: params.orderId,
+        code: otp || null,
+      },
+    });
+  }
+
+  function startBackgroundSmsPushWatcher(params: {
+    orderId: number;
+    provider: 'fivesim' | 'grizzly';
+    userId?: string;
+    email?: string | null;
+    phone?: string;
+    serviceName?: string;
+    priceNgn?: number;
+  }): void {
+    const { orderId } = params;
+    if (!orderId || activeSmsPushWatchers.has(orderId) || notifiedSmsPushOrderIds.has(orderId)) {
+      return;
+    }
+
+    const startedAt = Date.now();
+    const maxDurationMs = 12 * 60 * 1000;
+
+    const tick = async () => {
+      activeSmsPushWatchers.delete(orderId);
+      const held = numberOrderHoldMap.get(orderId);
+      if (
+        notifiedSmsPushOrderIds.has(orderId) ||
+        held?.cancelled ||
+        held?.charged ||
+        Date.now() - startedAt > maxDurationMs
+      ) {
+        return;
+      }
+
+      try {
+        if (params.provider === 'grizzly') {
+          const grizzlyKey = getGrizzlyApiKey();
+          if (!grizzlyKey) return;
+          const statusText = await callGrizzlyApi(
+            { action: 'getStatus', id: String(orderId) },
+            grizzlyKey
+          );
+          const parsed = parseGrizzlyStatus(statusText, orderId, 'other');
+          if (parsed.sms.length > 0) {
+            const settlement = await settleNumberOrderChargeIfSmsArrived({
+              orderId,
+              smsCount: parsed.sms.length,
+              fallbackUserId: params.userId,
+              fallbackEmail: params.email || null,
+              provider: 'grizzly',
+              phone: params.phone,
+              serviceName: params.serviceName,
+              priceNgn: params.priceNgn,
+            });
+            triggerSmsPushNotificationOnce({
+              orderId,
+              userId: held?.userId || params.userId,
+              email: held?.email || params.email || null,
+              serviceName: held?.serviceName || params.serviceName,
+              phone: held?.phone || params.phone,
+              smsList: parsed.sms,
+              chargedAmount: settlement.chargedAmount,
+            });
+            return;
+          }
+          if (['CANCELED', 'TIMEOUT', 'BANNED'].includes(parsed.status)) {
+            await releaseNumberOrderHold(orderId, undefined, params.userId);
+            return;
+          }
+        } else {
+          const apiKey = getFiveSimApiKey();
+          if (!apiKey) return;
+          const [raw, accountCurrency, rates] = await Promise.all([
+            callFiveSimUserApi(`check/${orderId}`, apiKey),
+            getFiveSimAccountCurrency(apiKey),
+            getExchangeRates(),
+          ]);
+          const order = toPublicNumberOrder(
+            raw,
+            held?.serviceName || params.serviceName,
+            held?.countryCode,
+            accountCurrency,
+            rates,
+            held?.rawPriceUsd
+          );
+          if (order.sms.length > 0) {
+            const settlement = await settleNumberOrderChargeIfSmsArrived({
+              orderId,
+              smsCount: order.sms.length,
+              fallbackUserId: params.userId,
+              fallbackEmail: params.email || null,
+              provider: 'fivesim',
+              phone: order.phone || params.phone,
+              serviceName: order.serviceName || params.serviceName,
+              priceNgn: held?.amountNgn || order.price || params.priceNgn,
+            });
+            triggerSmsPushNotificationOnce({
+              orderId,
+              userId: held?.userId || params.userId,
+              email: held?.email || params.email || null,
+              serviceName: held?.serviceName || order.serviceName || params.serviceName,
+              phone: held?.phone || order.phone || params.phone,
+              smsList: order.sms,
+              chargedAmount: settlement.chargedAmount,
+            });
+            return;
+          }
+          if (['CANCELED', 'TIMEOUT', 'BANNED'].includes(order.status)) {
+            await releaseNumberOrderHold(orderId, undefined, params.userId);
+            return;
+          }
+        }
+      } catch {
+        // Non-blocking retry on next interval
+      }
+
+      if (!notifiedSmsPushOrderIds.has(orderId) && Date.now() - startedAt < maxDurationMs) {
+        const elapsed = Date.now() - startedAt;
+        const delayMs = elapsed < 2 * 60 * 1000 ? 4000 : 7000;
+        const timer = setTimeout(() => {
+          void tick();
+        }, delayMs);
+        activeSmsPushWatchers.set(orderId, timer);
+      }
+    };
+
+    const initialTimer = setTimeout(() => {
+      void tick();
+    }, 4500);
+    activeSmsPushWatchers.set(orderId, initialTimer);
+  }
 
   function getRequestClientIp(req: express.Request): string {
     const cfIp = typeof req.headers['cf-connecting-ip'] === 'string' ? req.headers['cf-connecting-ip'].trim() : '';
@@ -3215,6 +3734,48 @@ export function createApiApp() {
                 ),
                 releasedAt: cfg.releasedAt ? String(cfg.releasedAt) : null,
               };
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+
+        if (uid === 'vapid_keys:config' && reason) {
+          try {
+            const parsed = JSON.parse(reason) as {
+              publicKey?: string;
+              privateKey?: string;
+              subject?: string;
+            };
+            if (
+              !process.env.VAPID_PUBLIC_KEY &&
+              !process.env.VAPID_PRIVATE_KEY &&
+              parsed.publicKey &&
+              parsed.privateKey
+            ) {
+              vapidKeysConfig = {
+                publicKey: String(parsed.publicKey),
+                privateKey: String(parsed.privateKey),
+                subject: String(parsed.subject || getVapidSubject()),
+              };
+              webpush.setVapidDetails(
+                vapidKeysConfig.subject,
+                vapidKeysConfig.publicKey,
+                vapidKeysConfig.privateKey
+              );
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+
+        if (uid.startsWith('push_sub:') && reason) {
+          try {
+            const parsed = JSON.parse(reason) as PushSubscriptionRecord;
+            if (parsed?.id && parsed?.endpoint && parsed?.keys?.p256dh && parsed?.keys?.auth) {
+              pushSubscriptionsMap.set(parsed.id, parsed);
             }
           } catch {
             // ignore
@@ -6124,6 +6685,33 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       return;
     }
 
+    // Fire real Web Push to the mailbox owner's phone even when VeriBox is minimized or closed
+    void (async () => {
+      const ownerUserIds = new Set<string>();
+      for (const rec of recipients) {
+        const memRec = mailboxRegistry.get(rec) || (await findMailboxRecord(rec).catch(() => null));
+        if (memRec?.ownerUserId) {
+          ownerUserIds.add(memRec.ownerUserId);
+        }
+      }
+      if (ownerUserIds.size > 0) {
+        await sendWebPushToTargets({
+          userIds: Array.from(ownerUserIds),
+          title: otp ? `Email Code from ${fromName}` : `New Email from ${fromName}`,
+          body: otp ? `Code ${otp} · ${subject}` : subject || `Received at ${primaryRecipient}`,
+          tag: `veribox-email-${storedIds[0] || Date.now()}`,
+          url: '/',
+          requireInteraction: Boolean(otp),
+          data: {
+            kind: 'email',
+            targetTab: 'home',
+            emailMessageId: storedIds[0] || null,
+            code: otp || null,
+          },
+        });
+      }
+    })();
+
     res.status(200).json({
       ok: true,
       received: true,
@@ -8656,9 +9244,23 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       // non-blocking
     }
 
+    const pushStats = await sendWebPushToTargets({
+      broadcastAll: true,
+      title,
+      body: notes,
+      tag: `veribox-upgrade-${releaseId}`,
+      url: '/',
+      requireInteraction: true,
+      data: {
+        kind: 'update',
+        versionKey: `rel:${releaseId}`,
+      },
+    }).catch(() => ({ sent: 0, removed: 0 }));
+
     res.json({
       ok: true,
       ...appReleaseConfig,
+      pushSent: pushStats.sent,
     });
   });
 
@@ -9705,6 +10307,17 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
               createdAt: Date.now(),
             });
           }
+          if (ord.id) {
+            startBackgroundSmsPushWatcher({
+              orderId: ord.id,
+              provider: 'grizzly',
+              userId,
+              email: caller.email || null,
+              phone: ord.phone,
+              serviceName: ord.serviceName,
+              priceNgn: ord.price,
+            });
+          }
           return { ...ord, chargeToken };
         });
 
@@ -9882,6 +10495,17 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
             createdAt: Date.now(),
           });
         }
+        if (ord.id) {
+          startBackgroundSmsPushWatcher({
+            orderId: ord.id,
+            provider: 'fivesim',
+            userId,
+            email: caller.email || null,
+            phone: ord.phone,
+            serviceName: ord.serviceName,
+            priceNgn: ord.price,
+          });
+        }
         return {
           ...ord,
           charged: false,
@@ -9951,6 +10575,15 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
             fallbackUserId: reqUserId,
             fallbackEmail: caller.email || null,
             provider: 'grizzly',
+          });
+          triggerSmsPushNotificationOnce({
+            orderId: numericOrderId,
+            userId: heldRecord?.userId || reqUserId,
+            email: heldRecord?.email || caller.email || null,
+            serviceName: heldRecord?.serviceName || 'Verification',
+            phone: heldRecord?.phone,
+            smsList: parsed.sms,
+            chargedAmount: settlement.chargedAmount,
           });
         } else if (['CANCELED', 'TIMEOUT', 'BANNED'].includes(parsed.status)) {
           const rel = await releaseNumberOrderHold(numericOrderId, chargeToken, reqUserId);
@@ -10028,6 +10661,15 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           phone: order.phone,
           serviceName: order.serviceName,
           priceNgn: order.price,
+        });
+        triggerSmsPushNotificationOnce({
+          orderId: numericOrderId,
+          userId: heldRecord?.userId || reqUserId,
+          email: heldRecord?.email || caller.email || null,
+          serviceName: heldRecord?.serviceName || order.serviceName,
+          phone: heldRecord?.phone || order.phone,
+          smsList: order.sms,
+          chargedAmount: settlement.chargedAmount,
         });
       } else if (['CANCELED', 'TIMEOUT', 'BANNED'].includes(order.status)) {
         const rel = await releaseNumberOrderHold(numericOrderId, chargeToken, reqUserId);
@@ -10846,6 +11488,18 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
               source: 'wallet',
               code: insertTxErr.code || 'TX_INSERT',
               message: `wallet_transactions deposit insert warning: ${insertTxErr.message}`,
+            });
+          }
+
+          if (amountNgn > 0) {
+            void sendWebPushToTargets({
+              userIds: [safeUserId],
+              emails: ownerEmail ? [ownerEmail] : [],
+              title: 'Wallet Credited',
+              body: `+₦${amountNgn.toLocaleString()} added to your wallet. New balance: ₦${newBal.toLocaleString()}.`,
+              tag: `veribox-wallet-${params.reference}`,
+              url: '/',
+              data: { kind: 'wallet', targetTab: 'profile' },
             });
           }
 
@@ -12275,6 +12929,19 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           message: `Owner coin grant tx log warning: ${txErr.message}`,
         });
       }
+
+      void sendWebPushToTargets({
+        userIds: [targetUser.id],
+        emails: [targetUser.email],
+        title: delta >= 0 ? 'Wallet Credited' : 'Wallet Updated',
+        body:
+          delta >= 0
+            ? `+₦${txAmount.toLocaleString()} added to your wallet. Balance is now ₦${newBalance.toLocaleString()}.`
+            : `Your wallet balance was updated to ₦${newBalance.toLocaleString()}.`,
+        tag: `veribox-wallet-${reference}`,
+        url: '/',
+        data: { kind: 'wallet', targetTab: 'profile' },
+      });
 
       res.json({
         ok: true,

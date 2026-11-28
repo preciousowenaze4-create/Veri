@@ -20,11 +20,16 @@ import { HomeEmailTab } from './components/HomeEmailTab';
 import { ImageGenTab } from './components/ImageGenTab';
 import { ProfileTab, type ProfileSubTab } from './components/ProfileTab';
 import { AndroidInstallBanner } from './components/PWAInstallButton';
-import { RealtimeNotificationCenter } from './components/RealtimeNotificationCenter';
+import {
+  PhoneNotificationAccessBanner,
+  RealtimeNotificationCenter,
+} from './components/RealtimeNotificationCenter';
 import { SmsTab } from './components/SmsTab';
 import { TopBar } from './components/TopBar';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
+  ensurePushSubscription,
+  getNotificationPermission,
   getRunningAppBuildId,
   hasSeenUpdateVersionKey,
   initAlwaysOnNotificationPermission,
@@ -589,6 +594,14 @@ export default function App() {
     const handleSwMessage = (event: MessageEvent) => {
       const msg = event.data as {
         type?: string;
+        payload?: {
+          title?: string;
+          body?: string;
+          data?: {
+            kind?: string;
+            versionKey?: string;
+          };
+        };
         data?: {
           kind?: string;
           targetTab?: 'home' | 'numbers' | 'profile';
@@ -596,7 +609,17 @@ export default function App() {
           versionKey?: string;
         };
       } | null;
-      if (!msg || msg.type !== 'VERIBOX_NOTIFICATION_CLICK') return;
+      if (!msg) return;
+
+      if (msg.type === 'VERIBOX_PUSH_RECEIVED') {
+        const pushKind = msg.payload?.data?.kind;
+        if (pushKind === 'update') {
+          void checkServerAppVersion();
+        }
+        return;
+      }
+
+      if (msg.type !== 'VERIBOX_NOTIFICATION_CLICK') return;
       const d = msg.data || {};
       if (d.kind === 'update') {
         void applyAppUpgradeReload(d.versionKey);
@@ -694,6 +717,24 @@ export default function App() {
       return null;
     }
   }, []);
+
+  useEffect(() => {
+    const syncPush = async () => {
+      if (getNotificationPermission() !== 'granted') return;
+      const accessToken = await getAuthAccessToken().catch(() => null);
+      await ensurePushSubscription({
+        userId: walletUserId,
+        email: authUser?.email || activeEmail?.address || null,
+        accessToken,
+      });
+    };
+    void syncPush();
+    const onFocus = () => {
+      void syncPush();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [walletUserId, authUser?.id, authUser?.email, activeEmail?.address, getAuthAccessToken]);
 
   const handleModerationHttpFailure = useCallback(
     (
@@ -2062,7 +2103,6 @@ export default function App() {
     void fetchUserTransfers();
 
     const pollId = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
       void syncServerWalletBalance();
     }, 6000);
 
@@ -2961,7 +3001,6 @@ export default function App() {
 
     void pollNow();
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
       void pollNow();
     }, isForegroundReceiver ? 2000 : 4000);
 
@@ -3551,7 +3590,6 @@ export default function App() {
     }
     const timer = window.setInterval(
       () => {
-        if (document.visibilityState === 'hidden') return;
         void refreshEmailInbox(activeEmail, true);
       },
       activeTab === 'home' ? 2500 : 5000
@@ -3609,6 +3647,15 @@ export default function App() {
       />
 
       <AndroidInstallBanner />
+
+      <PhoneNotificationAccessBanner
+        userId={walletUserId}
+        email={authUser?.email || activeEmail?.address || null}
+        getAccessToken={getAuthAccessToken}
+        onResult={(_granted, message) => {
+          showToast(message);
+        }}
+      />
 
       <CornerDrawer
         open={drawerOpen}

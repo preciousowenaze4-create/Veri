@@ -19,6 +19,7 @@ import { DepositModal } from './components/DepositModal';
 import { HomeEmailTab } from './components/HomeEmailTab';
 import { ImageGenTab } from './components/ImageGenTab';
 import { ProfileTab, type ProfileSubTab } from './components/ProfileTab';
+import { AndroidInstallBanner } from './components/PWAInstallButton';
 import { SmsTab } from './components/SmsTab';
 import { TopBar } from './components/TopBar';
 import { useOnlineStatus } from './hooks/usePWAInstall';
@@ -263,6 +264,11 @@ export default function App() {
   const [aiBrainReport, setAiBrainReport] = useState<AdminAiBrainReport | null>(null);
   const [aiBrainLoading, setAiBrainLoading] = useState<boolean>(false);
   const [aiReviewWaitHours, setAiReviewWaitHours] = useState<number>(6);
+  const [androidApkConfig, setAndroidApkConfig] = useState<{
+    packageName: string;
+    sha256Fingerprints: string[];
+    configured: boolean;
+  }>({ packageName: '', sha256Fingerprints: [], configured: false });
   const [adminTransfers, setAdminTransfers] = useState<AdminTransferRecord[]>([]);
   const [adminTransfersLoading, setAdminTransfersLoading] = useState<boolean>(false);
   const [adminTransfersError, setAdminTransfersError] = useState<string | null>(null);
@@ -352,6 +358,10 @@ export default function App() {
     const root = document.documentElement;
     if (isDark) root.classList.add('dark');
     else root.classList.remove('dark');
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', isDark ? '#0A0906' : '#FAF7F0');
+    }
     localStorage.setItem(STORAGE_KEYS.theme, JSON.stringify(isDark ? 'dark' : 'light'));
   }, [isDark]);
 
@@ -1319,6 +1329,75 @@ export default function App() {
       fetchAdminTransfers,
       fetchUserTransfers,
     ]
+  );
+
+  const fetchAndroidApkConfig = useCallback(async () => {
+    if (!isOwnerAdmin) return;
+    try {
+      const token = await getAuthAccessToken();
+      if (!token) return;
+      const res = await fetch('/api/admin/android-apk-config', {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = await parseJsonResponse<{
+        packageName?: string;
+        sha256Fingerprints?: string[];
+        configured?: boolean;
+      }>(res);
+      setAndroidApkConfig({
+        packageName: data.packageName || '',
+        sha256Fingerprints: Array.isArray(data.sha256Fingerprints) ? data.sha256Fingerprints : [],
+        configured: Boolean(data.configured),
+      });
+    } catch {
+      // ignore
+    }
+  }, [isOwnerAdmin, getAuthAccessToken]);
+
+  const handleSaveAndroidApkConfig = useCallback(
+    async (payload: {
+      packageName: string;
+      sha256Fingerprint: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!isOwnerAdmin) return { ok: false, error: 'Owner access required' };
+      try {
+        const token = await getAuthAccessToken();
+        if (!token) return { ok: false, error: 'Missing active Supabase session token.' };
+        const res = await fetch('/api/admin/android-apk-config', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = await parseJsonResponse<{
+          ok?: boolean;
+          packageName?: string;
+          sha256Fingerprints?: string[];
+          configured?: boolean;
+          error?: string;
+        }>(res);
+        if (!res.ok || !data.ok) {
+          return { ok: false, error: data.error || `Save failed (HTTP ${res.status})` };
+        }
+        setAndroidApkConfig({
+          packageName: data.packageName || payload.packageName,
+          sha256Fingerprints: Array.isArray(data.sha256Fingerprints) ? data.sha256Fingerprints : [],
+          configured: Boolean(data.configured),
+        });
+        showToast('Android APK Digital Asset Links saved');
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Network error saving APK config',
+        };
+      }
+    },
+    [isOwnerAdmin, getAuthAccessToken, showToast]
   );
 
   // Preload owner admin data quietly on sign-in (without leaving Home), and clear/lock on non-owner
@@ -3196,7 +3275,7 @@ export default function App() {
   const unreadEmailCount = emailMessages.filter((m) => !m.seen).length;
 
   return (
-    <div className="min-h-dvh w-full bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC]">
+    <div className="flex min-h-dvh w-full flex-col bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC]">
       <TopBar
         isAuthenticated={isAuthenticated}
         userEmail={authUser?.email ?? null}
@@ -3221,10 +3300,13 @@ export default function App() {
             void fetchAdminDiagnostics(true);
             void fetchAdminUsers();
             void fetchAdminTransfers();
+            void fetchAndroidApkConfig();
           }
         }}
         onOpenAuth={() => openAuthModal()}
       />
+
+      <AndroidInstallBanner />
 
       <CornerDrawer
         open={drawerOpen}
@@ -3525,7 +3607,7 @@ export default function App() {
             </div>
           )}
 
-      <main className="mx-auto w-full max-w-7xl px-3 pb-24 pt-3 sm:px-6 sm:pt-5">
+      <main className="mx-auto flex-1 w-full max-w-7xl px-3 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] pt-3 sm:px-6 sm:pt-5">
         {activeTab === 'home' && (
           <HomeEmailTab
             emailDomain={emailDomain}
@@ -3851,6 +3933,8 @@ export default function App() {
             onSaveAiWaitHours={isOwnerAdmin ? handleSaveAiWaitHours : undefined}
             onDecideAppeal={isOwnerAdmin ? handleDecideAppeal : undefined}
             onGrantUserCoins={isOwnerAdmin ? handleOwnerGrantCoins : undefined}
+            androidApkConfig={isOwnerAdmin ? androidApkConfig : undefined}
+            onSaveAndroidApkConfig={isOwnerAdmin ? handleSaveAndroidApkConfig : undefined}
           />
         )}
       </main>
@@ -3868,6 +3952,7 @@ export default function App() {
               void fetchAdminDiagnostics(true);
               void fetchAdminUsers();
               void fetchAdminTransfers();
+              void fetchAndroidApkConfig();
             }
           }
           setActiveTab(tab);

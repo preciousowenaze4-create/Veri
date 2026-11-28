@@ -2355,6 +2355,73 @@ export function createApiApp() {
     res.send('User-agent: *\nAllow: /\nDisallow: /api/\n');
   });
 
+  app.get('/manifest.json', (_req, res) => {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.json({
+      id: '/',
+      name: 'VeriBox',
+      short_name: 'VeriBox',
+      description: 'Verified SMS numbers, custom domain email, and secure workspace.',
+      start_url: '/',
+      scope: '/',
+      display: 'standalone',
+      display_override: ['standalone'],
+      orientation: 'portrait-primary',
+      prefer_related_applications: false,
+      theme_color: '#0A0906',
+      background_color: '#0A0906',
+      categories: ['utilities', 'productivity', 'communication'],
+      icons: [
+        { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      ],
+    });
+  });
+
+  app.get('/.well-known/assetlinks.json', async (_req, res) => {
+    await hydrateModerationFromDb();
+    const envPackage = (
+      process.env.ANDROID_APK_PACKAGE_NAME ||
+      process.env.ANDROID_PACKAGE_NAME ||
+      ''
+    ).trim();
+    const envFingerprintsRaw = (
+      process.env.ANDROID_APK_SHA256_FINGERPRINT ||
+      process.env.ANDROID_SHA256_FINGERPRINTS ||
+      ''
+    ).trim();
+    const envFingerprints = envFingerprintsRaw
+      .split(/[\s,;]+/)
+      .map((f) => f.trim().toUpperCase())
+      .filter((f) => /^([A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(f));
+
+    const pkg = androidApkConfig.packageName || envPackage;
+    const fingerprints = Array.from(
+      new Set([...(androidApkConfig.sha256Fingerprints || []), ...envFingerprints])
+    );
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+
+    if (!pkg || fingerprints.length === 0) {
+      res.json([]);
+      return;
+    }
+
+    res.json([
+      {
+        relation: ['delegate_permission/common.handle_all_urls'],
+        target: {
+          namespace: 'android_app',
+          package_name: pkg,
+          sha256_cert_fingerprints: fingerprints,
+        },
+      },
+    ]);
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
@@ -2900,6 +2967,17 @@ export function createApiApp() {
   const banAppealsByEmailMap = new Map<string, BanAppealServerRecord>();
   const banScriptInFlightMap = new Map<string, Promise<AiBanScriptRecord>>();
   let aiReviewWaitHours = 6; // Default 6 hours (owner-configurable between 5 and 24 hours)
+  let androidApkConfig: { packageName: string; sha256Fingerprints: string[] } = {
+    packageName: (process.env.ANDROID_APK_PACKAGE_NAME || process.env.ANDROID_PACKAGE_NAME || '').trim(),
+    sha256Fingerprints: (
+      process.env.ANDROID_APK_SHA256_FINGERPRINT ||
+      process.env.ANDROID_SHA256_FINGERPRINTS ||
+      ''
+    )
+      .split(/[\s,;]+/)
+      .map((f) => f.trim().toUpperCase())
+      .filter((f) => /^([A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(f)),
+  };
   let moderationDbHydratedAt = 0;
 
   function getRequestClientIp(req: express.Request): string {
@@ -3038,6 +3116,30 @@ export function createApiApp() {
             const cfg = JSON.parse(reason) as { reviewWaitHours?: number };
             if (typeof cfg.reviewWaitHours === 'number' && cfg.reviewWaitHours >= 1 && cfg.reviewWaitHours <= 72) {
               aiReviewWaitHours = Math.round(cfg.reviewWaitHours);
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+
+        if (uid === 'android_apk:config' && reason) {
+          try {
+            const cfg = JSON.parse(reason) as {
+              packageName?: string;
+              sha256Fingerprints?: string[];
+            };
+            const pkg = typeof cfg.packageName === 'string' ? cfg.packageName.trim() : '';
+            const fps = Array.isArray(cfg.sha256Fingerprints)
+              ? cfg.sha256Fingerprints
+                  .map((f) => String(f || '').trim().toUpperCase())
+                  .filter((f) => /^([A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(f))
+              : [];
+            if (pkg || fps.length > 0) {
+              androidApkConfig = {
+                packageName: pkg,
+                sha256Fingerprints: fps,
+              };
             }
           } catch {
             // ignore
@@ -8359,6 +8461,83 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     }
 
     res.json({ ok: true, reviewWaitHours: aiReviewWaitHours });
+  });
+
+  // Owner Dashboard: Read & Save Android APK Digital Asset Links (removes browser top bar inside TWA APKs)
+  app.get('/api/admin/android-apk-config', async (req, res) => {
+    const verified = await verifyOwnerAdminRequest(req, res);
+    if (!verified) return;
+    await hydrateModerationFromDb(true);
+    res.json({
+      packageName: androidApkConfig.packageName,
+      sha256Fingerprints: androidApkConfig.sha256Fingerprints,
+      configured: Boolean(androidApkConfig.packageName && androidApkConfig.sha256Fingerprints.length > 0),
+    });
+  });
+
+  app.post('/api/admin/android-apk-config', async (req, res) => {
+    const verified = await verifyOwnerAdminRequest(req, res);
+    if (!verified) return;
+    const sb = verified.supabase;
+
+    const packageName =
+      typeof req.body?.packageName === 'string' ? req.body.packageName.trim() : '';
+    const rawFingerprints = Array.isArray(req.body?.sha256Fingerprints)
+      ? req.body.sha256Fingerprints.join(',')
+      : typeof req.body?.sha256Fingerprint === 'string'
+        ? req.body.sha256Fingerprint
+        : '';
+
+    const normalizedFingerprints = rawFingerprints
+      .split(/[\s,;]+/)
+      .map((f: string) => f.trim().toUpperCase())
+      .filter(Boolean);
+
+    if (!packageName || !/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z0-9_]+)+$/.test(packageName)) {
+      res.status(400).json({
+        error: 'Enter a valid Android APK package name (e.g. ng.name.veribox.app).',
+      });
+      return;
+    }
+
+    if (
+      normalizedFingerprints.length === 0 ||
+      normalizedFingerprints.some((f: string) => !/^([A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(f))
+    ) {
+      res.status(400).json({
+        error:
+          'Enter a valid SHA-256 certificate fingerprint (32 hex pairs separated by colons, e.g. AA:BB:CC:...).',
+      });
+      return;
+    }
+
+    androidApkConfig = {
+      packageName,
+      sha256Fingerprints: Array.from(new Set(normalizedFingerprints)),
+    };
+
+    try {
+      await sb.from('user_moderation').upsert(
+        {
+          user_id: 'android_apk:config',
+          email: null,
+          status: 'meta',
+          reason: JSON.stringify(androidApkConfig),
+          updated_by: verified.email,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: 'user_id' }
+      );
+    } catch {
+      // non-blocking
+    }
+
+    res.json({
+      ok: true,
+      packageName: androidApkConfig.packageName,
+      sha256Fingerprints: androidApkConfig.sha256Fingerprints,
+      configured: true,
+    });
   });
 
   // Owner Dashboard: Manually Approve & Verify or Reject an Appeal immediately

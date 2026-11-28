@@ -32,6 +32,7 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Sun,
   Trash2,
@@ -157,6 +158,15 @@ interface ProfileTabProps {
     balance?: number;
     error?: string;
   }>;
+  androidApkConfig?: {
+    packageName: string;
+    sha256Fingerprints: string[];
+    configured: boolean;
+  };
+  onSaveAndroidApkConfig?: (payload: {
+    packageName: string;
+    sha256Fingerprint: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 type UserTransferFilter = 'all' | 'sent' | 'received' | 'deposit' | 'debit';
@@ -227,6 +237,8 @@ export function ProfileTab({
   onSaveAiWaitHours,
   onDecideAppeal,
   onGrantUserCoins,
+  androidApkConfig,
+  onSaveAndroidApkConfig,
 }: ProfileTabProps) {
   const [subTab, setSubTab] = useState<ProfileSubTab>(
     initialSubTab === 'admin' && isOwnerAdmin ? 'admin' : initialSubTab
@@ -300,6 +312,24 @@ export function ProfileTab({
   );
   const [warmupSending, setWarmupSending] = useState(false);
   const [warmupStatus, setWarmupStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  const [apkPackageInput, setApkPackageInput] = useState(androidApkConfig?.packageName || '');
+  const [apkShaInput, setApkShaInput] = useState(
+    (androidApkConfig?.sha256Fingerprints || []).join(', ')
+  );
+  const [savingApkConfig, setSavingApkConfig] = useState(false);
+  const [apkConfigFeedback, setApkConfigFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (androidApkConfig?.packageName) {
+      setApkPackageInput(androidApkConfig.packageName);
+    }
+    if (androidApkConfig?.sha256Fingerprints?.length) {
+      setApkShaInput(androidApkConfig.sha256Fingerprints.join(', '));
+    }
+  }, [androidApkConfig?.packageName, androidApkConfig?.sha256Fingerprints]);
 
   useEffect(() => {
     if (activeEmail?.address) {
@@ -2692,6 +2722,114 @@ export function ProfileTab({
               </div>
             )}
           </section>
+
+          {/* Android APK & Standalone Full-Screen Verification */}
+          {onSaveAndroidApkConfig && (
+            <section className="rounded-2xl border border-[#D4AF37]/30 bg-white p-4 space-y-3 dark:bg-[#14120D]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#D4AF37]/15 text-[#8A6208] dark:text-[#F5D77A]">
+                    <Smartphone className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="font-display text-sm font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+                      Android APK &amp; Browser-Free Mode
+                    </h2>
+                    <p className="text-[11px] text-[#6E6552] dark:text-[#A89F8C]">
+                      Link your APK package &amp; SHA-256 fingerprint to serve{' '}
+                      <span className="font-mono">/.well-known/assetlinks.json</span> so your APK hides browser bars
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                    androidApkConfig?.configured
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  {androidApkConfig?.configured ? 'APK Verified' : 'Optional TWA Link'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  value={apkPackageInput}
+                  onChange={(e) => setApkPackageInput(e.target.value)}
+                  placeholder="Package name (e.g. ng.name.veribox.app)"
+                  className="h-10 rounded-xl border border-[#D4AF37]/25 bg-[#FAF7F0] px-3 font-mono text-xs text-[#1A160D] focus:border-[#D4AF37] focus:outline-none dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
+                />
+                <input
+                  type="text"
+                  value={apkShaInput}
+                  onChange={(e) => setApkShaInput(e.target.value)}
+                  placeholder="SHA-256 Fingerprint (AA:BB:CC:...)"
+                  className="h-10 rounded-xl border border-[#D4AF37]/25 bg-[#FAF7F0] px-3 font-mono text-xs text-[#1A160D] focus:border-[#D4AF37] focus:outline-none dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
+                />
+              </div>
+
+              {apkConfigFeedback && (
+                <div
+                  className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                    apkConfigFeedback.type === 'success'
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {apkConfigFeedback.text}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onCopyText(
+                      `${window.location.origin}/.well-known/assetlinks.json`,
+                      'AssetLinks URL'
+                    )
+                  }
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#D4AF37]/30 px-3 py-1.5 text-xs font-bold text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8] cursor-pointer"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Copy AssetLinks URL</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={savingApkConfig}
+                  onClick={async () => {
+                    setApkConfigFeedback(null);
+                    setSavingApkConfig(true);
+                    const result = await onSaveAndroidApkConfig({
+                      packageName: apkPackageInput,
+                      sha256Fingerprint: apkShaInput,
+                    });
+                    setSavingApkConfig(false);
+                    if (result.ok) {
+                      setApkConfigFeedback({
+                        type: 'success',
+                        text: 'Saved! /.well-known/assetlinks.json is now live for your Android APK.',
+                      });
+                    } else {
+                      setApkConfigFeedback({
+                        type: 'error',
+                        text: result.error || 'Failed to save Android APK config',
+                      });
+                    }
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#D4AF37] px-3.5 py-1.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] disabled:opacity-60 cursor-pointer"
+                >
+                  {savingApkConfig ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  )}
+                  <span>{savingApkConfig ? 'Saving...' : 'Save APK AssetLinks'}</span>
+                </button>
+              </div>
+            </section>
+          )}
         </div>
       )}
 

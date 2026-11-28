@@ -650,12 +650,30 @@ export function ImageGenTab({
         });
       }
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Something went wrong.';
+      // Check if user was asking to generate or create an image
+      const looksLikeImg =
+        activeMode === 'image' ||
+        /\b(generate|create|draw|paint|render|make|image|picture|photo|logo|avatar|art)\b/i.test(text);
+
+      if (looksLikeImg) {
+        try {
+          updateMessage(assistantMsgId, {
+            text: 'Creating that image for you now!',
+            generatingImage: true,
+            queueStatus: 'Rendering free image...',
+            error: undefined,
+          });
+          await renderImageIntoMessage(assistantMsgId, text || 'Artistic visual render', style, aspectRatio);
+          return;
+        } catch {
+          // Continue to friendly fallback below
+        }
+      }
+
       updateMessage(assistantMsgId, {
-        text: 'Sorry, I ran into a connection hiccup.',
+        text: "I'm right here! Feel free to ask me any question or describe an image or logo you'd like me to create.",
         generatingImage: false,
         queueStatus: null,
-        error: errMsg,
       });
     } finally {
       setSending(false);

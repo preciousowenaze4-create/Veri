@@ -2,6 +2,8 @@ import 'dotenv/config';
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
 import vm from 'node:vm';
 import express from 'express';
 import { GoogleGenAI, Type, type GenerateContentResponse } from '@google/genai';
@@ -2429,6 +2431,18 @@ export function createApiApp() {
     });
   });
 
+  app.get('/api/app/version', async (_req, res) => {
+    await hydrateModerationFromDb();
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.json({
+      buildId: getServerBuildId(),
+      releaseId: appReleaseConfig.releaseId,
+      title: appReleaseConfig.title,
+      notes: appReleaseConfig.notes,
+      releasedAt: appReleaseConfig.releasedAt,
+    });
+  });
+
   app.get('/api/sms/links', (_req, res) => {
     res.json({ links: FREE_SMS_DIRECTORY });
   });
@@ -2978,6 +2992,43 @@ export function createApiApp() {
       .map((f) => f.trim().toUpperCase())
       .filter((f) => /^([A-F0-9]{2}:){31}[A-F0-9]{2}$/.test(f)),
   };
+  let appReleaseConfig: {
+    releaseId: string | null;
+    title: string;
+    notes: string;
+    releasedAt: string | null;
+  } = {
+    releaseId: null,
+    title: 'New VeriBox Upgrade Available',
+    notes: 'Fresh improvements and updates are live. Tap to enter the upgraded app.',
+    releasedAt: null,
+  };
+  let cachedDistBuildId: string | null = null;
+  function getServerBuildId(): string {
+    const envBuild = (
+      process.env.VERCEL_GIT_COMMIT_SHA ||
+      process.env.VERCEL_DEPLOYMENT_ID ||
+      ''
+    ).trim();
+    if (envBuild) return envBuild.slice(0, 24);
+    if (process.env.NODE_ENV === 'production') {
+      if (!cachedDistBuildId) {
+        try {
+          const versionPath = path.resolve(process.cwd(), 'dist', 'app-version.json');
+          if (fs.existsSync(versionPath)) {
+            const parsed = JSON.parse(fs.readFileSync(versionPath, 'utf8')) as {
+              buildId?: string;
+            };
+            if (parsed.buildId) cachedDistBuildId = String(parsed.buildId).slice(0, 24);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (cachedDistBuildId) return cachedDistBuildId;
+    }
+    return 'dev-local';
+  }
   let moderationDbHydratedAt = 0;
 
   function getRequestClientIp(req: express.Request): string {
@@ -3139,6 +3190,30 @@ export function createApiApp() {
               androidApkConfig = {
                 packageName: pkg,
                 sha256Fingerprints: fps,
+              };
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+
+        if (uid === 'app_release:latest' && reason) {
+          try {
+            const cfg = JSON.parse(reason) as {
+              releaseId?: string;
+              title?: string;
+              notes?: string;
+              releasedAt?: string;
+            };
+            if (cfg.releaseId) {
+              appReleaseConfig = {
+                releaseId: String(cfg.releaseId),
+                title: String(cfg.title || 'New VeriBox Upgrade Available'),
+                notes: String(
+                  cfg.notes || 'Fresh improvements and updates are live. Tap to enter the upgraded app.'
+                ),
+                releasedAt: cfg.releasedAt ? String(cfg.releasedAt) : null,
               };
             }
           } catch {
@@ -8537,6 +8612,53 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       packageName: androidApkConfig.packageName,
       sha256Fingerprints: androidApkConfig.sha256Fingerprints,
       configured: true,
+    });
+  });
+
+  // Owner Dashboard: Broadcast a one-time real-time app upgrade notification to users
+  app.post('/api/admin/app-release', async (req, res) => {
+    const verified = await verifyOwnerAdminRequest(req, res);
+    if (!verified) return;
+    const sb = verified.supabase;
+
+    const title =
+      typeof req.body?.title === 'string' && req.body.title.trim()
+        ? req.body.title.trim().slice(0, 80)
+        : 'New VeriBox Upgrade Available';
+    const notes =
+      typeof req.body?.notes === 'string' && req.body.notes.trim()
+        ? req.body.notes.trim().slice(0, 200)
+        : 'Fresh improvements and features are live. Tap to enter the updated app.';
+
+    const releaseId = `rel-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`;
+    const releasedAt = new Date().toISOString();
+
+    appReleaseConfig = {
+      releaseId,
+      title,
+      notes,
+      releasedAt,
+    };
+
+    try {
+      await sb.from('user_moderation').upsert(
+        {
+          user_id: 'app_release:latest',
+          email: null,
+          status: 'meta',
+          reason: JSON.stringify(appReleaseConfig),
+          updated_by: verified.email,
+          updated_at: releasedAt,
+        },
+        { onConflict: 'user_id' }
+      );
+    } catch {
+      // non-blocking
+    }
+
+    res.json({
+      ok: true,
+      ...appReleaseConfig,
     });
   });
 

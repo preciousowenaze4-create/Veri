@@ -20,9 +20,19 @@ import { HomeEmailTab } from './components/HomeEmailTab';
 import { ImageGenTab } from './components/ImageGenTab';
 import { ProfileTab, type ProfileSubTab } from './components/ProfileTab';
 import { AndroidInstallBanner } from './components/PWAInstallButton';
+import { RealtimeNotificationCenter } from './components/RealtimeNotificationCenter';
 import { SmsTab } from './components/SmsTab';
 import { TopBar } from './components/TopBar';
 import { useOnlineStatus } from './hooks/usePWAInstall';
+import {
+  getRunningAppBuildId,
+  hasSeenUpdateVersionKey,
+  initAlwaysOnNotificationPermission,
+  markUpdateVersionKeySeen,
+  playNotificationFeedback,
+  triggerSystemNotification,
+  type RealtimeNotificationItem,
+} from './utils/realtimeNotifications';
 import type {
   AdminAiBrainReport,
   AdminDiagnosticsResponse,
@@ -352,7 +362,12 @@ export default function App() {
   emailMessagesRef.current = emailMessages;
   const inboxPollInFlightRef = useRef<boolean>(false);
   const notifiedSmsOrderIdsRef = useRef<Set<number>>(new Set());
+  const notifiedEmailAlertIdsRef = useRef<Set<string>>(new Set());
+  const notifiedVersionKeysRef = useRef<Set<string>>(new Set());
   const autoRefundedOrderIdsRef = useRef<Set<number>>(new Set());
+  const [realtimeAlerts, setRealtimeAlerts] = useState<RealtimeNotificationItem[]>([]);
+  const walletBalanceRef = useRef<number>(walletBalance);
+  walletBalanceRef.current = walletBalance;
 
   useEffect(() => {
     const root = document.documentElement;
@@ -456,6 +471,199 @@ export default function App() {
       setToast((prev) => (prev === message ? null : prev));
     }, 2400);
   }, []);
+
+  const pushRealtimeNotification = useCallback(
+    (
+      item: Omit<RealtimeNotificationItem, 'createdAt'> & {
+        swTag?: string;
+        swUrl?: string;
+      }
+    ) => {
+      const entry: RealtimeNotificationItem = {
+        ...item,
+        createdAt: Date.now(),
+      };
+      setRealtimeAlerts((prev) => [entry, ...prev.filter((x) => x.id !== entry.id)].slice(0, 3));
+      playNotificationFeedback(entry.kind);
+      void triggerSystemNotification({
+        title: entry.title,
+        body: entry.body,
+        tag: item.swTag || entry.id,
+        url: item.swUrl || '/',
+        data: {
+          kind: entry.kind,
+          targetTab: entry.targetTab,
+          emailMessageId: entry.emailMessageId,
+          orderId: entry.orderId,
+          versionKey: entry.versionKey,
+        },
+      });
+      if (!entry.sticky) {
+        window.setTimeout(() => {
+          setRealtimeAlerts((prev) => prev.filter((x) => x.id !== entry.id));
+        }, 8500);
+      }
+    },
+    []
+  );
+
+  const applyAppUpgradeReload = useCallback(async (versionKey?: string) => {
+    if (versionKey) {
+      markUpdateVersionKeySeen(versionKey);
+    }
+    try {
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg?.waiting) {
+          reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
+        await reg?.update().catch(() => undefined);
+      }
+    } catch {
+      // ignore SW skip errors
+    }
+    window.location.reload();
+  }, []);
+
+  const checkServerAppVersion = useCallback(async () => {
+    try {
+      const res = await fetch('/api/app/version', { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await parseJsonResponse<{
+        buildId?: string;
+        releaseId?: string | null;
+        title?: string;
+        notes?: string;
+        releasedAt?: string | null;
+      }>(res);
+
+      const runningBuild = getRunningAppBuildId();
+      const serverBuild = (data.buildId || '').trim();
+      const hasNewDeploy =
+        Boolean(serverBuild) &&
+        serverBuild !== 'dev-local' &&
+        runningBuild !== 'dev-local' &&
+        serverBuild !== runningBuild;
+
+      let versionKey: string | null = null;
+      let updateTitle = data.title || 'New VeriBox Upgrade Live';
+      let updateBody =
+        data.notes ||
+        'A fresh upgrade has been published. Tap to enter the updated app.';
+
+      if (hasNewDeploy) {
+        versionKey = `build:${serverBuild}`;
+      } else if (data.releaseId) {
+        const releasedMs = data.releasedAt ? Date.parse(data.releasedAt) : NaN;
+        const isRecent = !Number.isFinite(releasedMs) || Date.now() - releasedMs < 1000 * 60 * 60 * 24 * 7;
+        if (isRecent) {
+          versionKey = `rel:${data.releaseId}`;
+        }
+      }
+
+      if (!versionKey) return;
+      if (hasSeenUpdateVersionKey(versionKey) || notifiedVersionKeysRef.current.has(versionKey)) {
+        return;
+      }
+      notifiedVersionKeysRef.current.add(versionKey);
+
+      pushRealtimeNotification({
+        id: `upgrade-${versionKey}`,
+        kind: 'update',
+        title: updateTitle,
+        body: updateBody,
+        actionLabel: 'Enter Updated App',
+        versionKey,
+        sticky: true,
+        swTag: `veribox-upgrade-${versionKey}`,
+        swUrl: '/',
+      });
+    } catch {
+      // ignore transient offline errors
+    }
+  }, [pushRealtimeNotification]);
+
+  useEffect(() => {
+    initAlwaysOnNotificationPermission();
+
+    const handleSwMessage = (event: MessageEvent) => {
+      const msg = event.data as {
+        type?: string;
+        data?: {
+          kind?: string;
+          targetTab?: 'home' | 'numbers' | 'profile';
+          orderId?: number;
+          versionKey?: string;
+        };
+      } | null;
+      if (!msg || msg.type !== 'VERIBOX_NOTIFICATION_CLICK') return;
+      const d = msg.data || {};
+      if (d.kind === 'update') {
+        void applyAppUpgradeReload(d.versionKey);
+        return;
+      }
+      if (d.targetTab === 'numbers') {
+        if (d.orderId) setSelectedOrderId(d.orderId);
+        setNumbersViewMode('receiver');
+        setActiveTab('numbers');
+      } else if (d.targetTab === 'home') {
+        setActiveTab('home');
+      } else if (d.targetTab === 'profile') {
+        setActiveTab('profile');
+      }
+    };
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+      void navigator.serviceWorker.getRegistration().then((reg) => {
+        if (!reg) return;
+        reg.addEventListener('updatefound', () => {
+          const installing = reg.installing;
+          if (!installing) return;
+          installing.addEventListener('statechange', () => {
+            if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+              const swKey = `sw:${Date.now().toString(36)}`;
+              if (notifiedVersionKeysRef.current.has('sw-waiting')) return;
+              notifiedVersionKeysRef.current.add('sw-waiting');
+              pushRealtimeNotification({
+                id: 'upgrade-sw-waiting',
+                kind: 'update',
+                title: 'New VeriBox Upgrade Ready',
+                body: 'A new version of VeriBox was just deployed. Tap to enter the upgraded app.',
+                actionLabel: 'Enter Updated App',
+                versionKey: swKey,
+                sticky: true,
+                swTag: 'veribox-upgrade-sw',
+                swUrl: '/',
+              });
+            }
+          });
+        });
+      });
+    }
+
+    void checkServerAppVersion();
+    const versionTimer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void checkServerAppVersion();
+    }, 30000);
+
+    const handleResumeCheck = () => {
+      if (document.visibilityState === 'hidden') return;
+      void checkServerAppVersion();
+    };
+    window.addEventListener('focus', handleResumeCheck);
+    document.addEventListener('visibilitychange', handleResumeCheck);
+
+    return () => {
+      window.clearInterval(versionTimer);
+      window.removeEventListener('focus', handleResumeCheck);
+      document.removeEventListener('visibilitychange', handleResumeCheck);
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      }
+    };
+  }, [applyAppUpgradeReload, checkServerAppVersion, pushRealtimeNotification]);
 
 
 
@@ -1400,6 +1608,42 @@ export default function App() {
     [isOwnerAdmin, getAuthAccessToken, showToast]
   );
 
+  const handlePublishAppRelease = useCallback(
+    async (payload: {
+      title: string;
+      notes: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!isOwnerAdmin) return { ok: false, error: 'Owner access required' };
+      try {
+        const token = await getAuthAccessToken();
+        if (!token) return { ok: false, error: 'Missing active Supabase session token.' };
+        const res = await fetch('/api/admin/app-release', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = await parseJsonResponse<{ ok?: boolean; releaseId?: string; error?: string }>(res);
+        if (!res.ok || !data.ok) {
+          return { ok: false, error: data.error || `Failed (HTTP ${res.status})` };
+        }
+        if (data.releaseId) {
+          markUpdateVersionKeySeen(`rel:${data.releaseId}`);
+        }
+        showToast('App upgrade notification broadcast to users!');
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to publish upgrade notice',
+        };
+      }
+    },
+    [isOwnerAdmin, getAuthAccessToken, showToast]
+  );
+
   // Preload owner admin data quietly on sign-in (without leaving Home), and clear/lock on non-owner
   useEffect(() => {
     if (isOwnerAdmin && authUser?.id) {
@@ -1471,7 +1715,12 @@ export default function App() {
         .on(
           'postgres_changes',
           { event: '*', schema: 'public', table: 'user_moderation' },
-          () => {
+          (payload) => {
+            const row = (payload.new || payload.old) as { user_id?: string } | undefined;
+            if (row?.user_id === 'app_release:latest') {
+              void checkServerAppVersion();
+              return;
+            }
             void checkModerationStatus();
           }
         )
@@ -1838,14 +2087,22 @@ export default function App() {
             const nextRow = payload.new as { balance?: number | string } | undefined;
             if (nextRow && typeof nextRow.balance !== 'undefined') {
               const numeric = Math.max(0, Number(nextRow.balance) || 0);
-              setWalletBalance((prev) => {
-                if (numeric > prev) {
-                  showToast(
-                    `Wallet updated: +₦${(numeric - prev).toLocaleString()} received!`
-                  );
-                }
-                return numeric;
-              });
+              const prevBal = walletBalanceRef.current;
+              setWalletBalance(numeric);
+              if (numeric > prevBal) {
+                const diff = numeric - prevBal;
+                showToast(`Wallet updated: +₦${diff.toLocaleString()} received!`);
+                pushRealtimeNotification({
+                  id: `wallet-${Date.now()}`,
+                  kind: 'wallet',
+                  title: 'Wallet Credited',
+                  body: `+₦${diff.toLocaleString()} added to your wallet. Balance is now ₦${numeric.toLocaleString()}.`,
+                  actionLabel: 'View Wallet',
+                  targetTab: 'profile',
+                  swTag: 'veribox-wallet-credit',
+                  swUrl: '/',
+                });
+              }
             }
             void fetchUserTransfers();
           }
@@ -2108,6 +2365,12 @@ export default function App() {
 
       if (mergedSms.length > 0 && !notifiedSmsOrderIdsRef.current.has(updated.id)) {
         notifiedSmsOrderIdsRef.current.add(updated.id);
+        const latestSms = mergedSms[mergedSms.length - 1];
+        const smsCode = latestSms?.otp
+          ? String(latestSms.otp).trim()
+          : latestSms?.text?.match(/\b(\d{4,8})\b/)?.[1] || null;
+        const serviceLabel = existing?.serviceName || updated.serviceName || 'Verification';
+        const phoneLabel = existing?.phone || updated.phone || String(updated.id);
         const chargedLabel =
           serverBalances?.chargedAmount && serverBalances.chargedAmount > 0
             ? ` · ₦${serverBalances.chargedAmount.toLocaleString()} deducted`
@@ -2115,6 +2378,20 @@ export default function App() {
               ? ` · ₦${orderPrice.toLocaleString()} deducted`
               : '';
         showToast(`Verification code received!${chargedLabel}`);
+        pushRealtimeNotification({
+          id: `sms-${updated.id}`,
+          kind: 'sms',
+          title: `${serviceLabel} Code Received`,
+          body: smsCode
+            ? `Code ${smsCode} arrived on ${phoneLabel}${chargedLabel}`
+            : `New SMS arrived on ${phoneLabel}${chargedLabel}`,
+          code: smsCode,
+          actionLabel: 'Open Number',
+          targetTab: 'numbers',
+          orderId: updated.id,
+          swTag: `veribox-sms-${updated.id}`,
+          swUrl: '/',
+        });
 
         if (
           typeof serverBalances?.walletBalance !== 'number' &&
@@ -2655,25 +2932,28 @@ export default function App() {
     syncOrderIntoState,
   ]);
 
-  // Fast, zero-lag 2-second polling for active number codes (works seamlessly on Vercel & mobile)
+  // Fast, zero-lag polling for active waiting numbers (2s on Receiver, 4s background across all tabs so notifications always fire!)
+  const waitingOrder =
+    (selectedOrder && !['FINISHED', 'CANCELED', 'TIMEOUT', 'BANNED'].includes(selectedOrder.status)
+      ? selectedOrder
+      : activeOrders.find(
+          (o) => !['FINISHED', 'CANCELED', 'TIMEOUT', 'BANNED'].includes(o.status) && o.sms.length === 0
+        )) || null;
+
   useEffect(() => {
-    if (
-      activeTab !== 'numbers' ||
-      numbersViewMode !== 'receiver' ||
-      !selectedOrder ||
-      ['FINISHED', 'CANCELED', 'TIMEOUT', 'BANNED'].includes(selectedOrder.status)
-    ) {
+    if (!waitingOrder) {
       return;
     }
 
     let cancelled = false;
     let inFlight = false;
+    const isForegroundReceiver = activeTab === 'numbers' && numbersViewMode === 'receiver';
 
     const pollNow = async () => {
       if (cancelled || inFlight) return;
       inFlight = true;
       try {
-        await handleCheckOrder(selectedOrder.id, selectedOrder.provider || 'fivesim');
+        await handleCheckOrder(waitingOrder.id, waitingOrder.provider || 'fivesim', waitingOrder.chargeToken);
       } finally {
         inFlight = false;
       }
@@ -2681,8 +2961,9 @@ export default function App() {
 
     void pollNow();
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
       void pollNow();
-    }, 2000);
+    }, isForegroundReceiver ? 2000 : 4000);
 
     return () => {
       cancelled = true;
@@ -2691,9 +2972,10 @@ export default function App() {
   }, [
     activeTab,
     numbersViewMode,
-    selectedOrder?.id,
-    selectedOrder?.provider,
-    selectedOrder?.status,
+    waitingOrder?.id,
+    waitingOrder?.provider,
+    waitingOrder?.status,
+    waitingOrder?.chargeToken,
     handleCheckOrder,
   ]);
 
@@ -2727,6 +3009,23 @@ export default function App() {
               ? `New email from ${newest.fromName} · Code ${newest.otp}`
               : `New email: ${newest.subject}`
           );
+          if (!notifiedEmailAlertIdsRef.current.has(newest.id)) {
+            notifiedEmailAlertIdsRef.current.add(newest.id);
+            pushRealtimeNotification({
+              id: `email-${newest.id}`,
+              kind: 'email',
+              title: newest.otp
+                ? `Email Code from ${newest.fromName}`
+                : `New Email from ${newest.fromName}`,
+              body: newest.subject || `Received at ${address}`,
+              code: newest.otp || null,
+              actionLabel: 'Open Inbox',
+              targetTab: 'home',
+              emailMessageId: newest.id,
+              swTag: `veribox-email-${newest.id}`,
+              swUrl: '/',
+            });
+          }
         }
         for (const m of nextMessages) knownEmailMsgIdsRef.current.add(m.id);
       } else {
@@ -2734,7 +3033,7 @@ export default function App() {
       }
       setEmailMessages(nextMessages);
     },
-    [showToast]
+    [showToast, pushRealtimeNotification]
   );
 
   const refreshEmailInbox = useCallback(
@@ -3244,16 +3543,19 @@ export default function App() {
     };
   }, [autoRefresh, activeTab, activeEmail?.address, activeEmail?.token, applyInboxSnapshot]);
 
-  // 3. Lightweight 2.5-second HTTPS live sync + immediate refresh when returning to Home or switching back from another app
+  // 3. Lightweight HTTPS live sync (2.5s on Home, 5s across other tabs so email notifications fire even while on Numbers/Profile)
   useEffect(() => {
-    if (!autoRefresh || activeTab !== 'home' || !activeEmail) return;
+    if (!autoRefresh || !activeEmail) return;
     if (lastFetchedAddressRef.current === activeEmail.address.toLowerCase()) {
       void refreshEmailInbox(activeEmail, true);
     }
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
-      void refreshEmailInbox(activeEmail, true);
-    }, 2500);
+    const timer = window.setInterval(
+      () => {
+        if (document.visibilityState === 'hidden') return;
+        void refreshEmailInbox(activeEmail, true);
+      },
+      activeTab === 'home' ? 2500 : 5000
+    );
 
     const handleResume = () => {
       if (document.visibilityState === 'hidden') return;
@@ -3404,10 +3706,39 @@ export default function App() {
         </div>
       )}
 
+      <RealtimeNotificationCenter
+        items={realtimeAlerts}
+        onDismiss={(item) => {
+          if (item.versionKey) {
+            markUpdateVersionKeySeen(item.versionKey);
+          }
+          setRealtimeAlerts((prev) => prev.filter((x) => x.id !== item.id));
+        }}
+        onAction={(item) => {
+          setRealtimeAlerts((prev) => prev.filter((x) => x.id !== item.id));
+          if (item.kind === 'update') {
+            void applyAppUpgradeReload(item.versionKey);
+            return;
+          }
+          if (item.targetTab === 'numbers') {
+            if (item.orderId) setSelectedOrderId(item.orderId);
+            setNumbersViewMode('receiver');
+            setActiveTab('numbers');
+          } else if (item.targetTab === 'home') {
+            setActiveTab('home');
+          } else if (item.targetTab === 'profile') {
+            setActiveTab('profile');
+          }
+        }}
+        onCopyCode={(code) => {
+          void handleCopyText(code, 'Verification code');
+        }}
+      />
+
       {toast && (
         <div
           role="status"
-          className="fixed left-1/2 top-16 z-50 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl border border-[#D4AF37]/40 bg-[#1A160D] px-4 py-2 text-center text-xs font-bold text-[#F5D77A] shadow-xl whitespace-normal break-words"
+          className="fixed left-1/2 top-16 z-40 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl border border-[#D4AF37]/40 bg-[#1A160D] px-4 py-2 text-center text-xs font-bold text-[#F5D77A] shadow-xl whitespace-normal break-words"
         >
           {toast}
         </div>
@@ -3935,6 +4266,7 @@ export default function App() {
             onGrantUserCoins={isOwnerAdmin ? handleOwnerGrantCoins : undefined}
             androidApkConfig={isOwnerAdmin ? androidApkConfig : undefined}
             onSaveAndroidApkConfig={isOwnerAdmin ? handleSaveAndroidApkConfig : undefined}
+            onPublishAppRelease={isOwnerAdmin ? handlePublishAppRelease : undefined}
           />
         )}
       </main>

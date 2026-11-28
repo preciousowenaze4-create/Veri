@@ -28,6 +28,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Rocket,
   Search,
   Send,
   ShieldAlert,
@@ -167,6 +168,10 @@ interface ProfileTabProps {
     packageName: string;
     sha256Fingerprint: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onPublishAppRelease?: (payload: {
+    title: string;
+    notes: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
 }
 
 type UserTransferFilter = 'all' | 'sent' | 'received' | 'deposit' | 'debit';
@@ -239,6 +244,7 @@ export function ProfileTab({
   onGrantUserCoins,
   androidApkConfig,
   onSaveAndroidApkConfig,
+  onPublishAppRelease,
 }: ProfileTabProps) {
   const [subTab, setSubTab] = useState<ProfileSubTab>(
     initialSubTab === 'admin' && isOwnerAdmin ? 'admin' : initialSubTab
@@ -318,6 +324,15 @@ export function ProfileTab({
   );
   const [savingApkConfig, setSavingApkConfig] = useState(false);
   const [apkConfigFeedback, setApkConfigFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [releaseTitleInput, setReleaseTitleInput] = useState('New VeriBox Upgrade Live');
+  const [releaseNotesInput, setReleaseNotesInput] = useState(
+    'New features and speed improvements are now live. Tap to enter the upgraded app.'
+  );
+  const [publishingRelease, setPublishingRelease] = useState(false);
+  const [releaseFeedback, setReleaseFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
@@ -2826,6 +2841,89 @@ export function ProfileTab({
                     <CheckCircle2 className="h-3.5 w-3.5" />
                   )}
                   <span>{savingApkConfig ? 'Saving...' : 'Save APK AssetLinks'}</span>
+                </button>
+              </div>
+            </section>
+          )}
+
+          {/* Real-Time App Upgrade Notification Broadcast */}
+          {onPublishAppRelease && (
+            <section className="rounded-2xl border border-[#D4AF37]/30 bg-white p-4 space-y-3 dark:bg-[#14120D]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#D4AF37]/15 text-[#8A6208] dark:text-[#F5D77A]">
+                  <Rocket className="h-4 w-4" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+                    Publish App Upgrade Alert
+                  </h2>
+                  <p className="text-[11px] text-[#6E6552] dark:text-[#A89F8C]">
+                    GitHub &amp; Vercel deploys auto-notify users once; send a custom upgrade notice anytime
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  value={releaseTitleInput}
+                  onChange={(e) => setReleaseTitleInput(e.target.value)}
+                  placeholder="Upgrade title (e.g. New VeriBox Upgrade Live)"
+                  className="h-10 w-full rounded-xl border border-[#D4AF37]/25 bg-[#FAF7F0] px-3 text-xs font-semibold text-[#1A160D] focus:border-[#D4AF37] focus:outline-none dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
+                />
+                <input
+                  type="text"
+                  value={releaseNotesInput}
+                  onChange={(e) => setReleaseNotesInput(e.target.value)}
+                  placeholder="What changed? (shown in real-time notification)"
+                  className="h-10 w-full rounded-xl border border-[#D4AF37]/25 bg-[#FAF7F0] px-3 text-xs text-[#1A160D] focus:border-[#D4AF37] focus:outline-none dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
+                />
+              </div>
+
+              {releaseFeedback && (
+                <div
+                  className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                    releaseFeedback.type === 'success'
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {releaseFeedback.text}
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={publishingRelease}
+                  onClick={async () => {
+                    setReleaseFeedback(null);
+                    setPublishingRelease(true);
+                    const result = await onPublishAppRelease({
+                      title: releaseTitleInput,
+                      notes: releaseNotesInput,
+                    });
+                    setPublishingRelease(false);
+                    if (result.ok) {
+                      setReleaseFeedback({
+                        type: 'success',
+                        text: 'Sent! Connected users received a one-time real-time notification to enter the upgraded app.',
+                      });
+                    } else {
+                      setReleaseFeedback({
+                        type: 'error',
+                        text: result.error || 'Failed to publish upgrade notice',
+                      });
+                    }
+                  }}
+                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#D4AF37] px-3.5 py-1.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] disabled:opacity-60 cursor-pointer"
+                >
+                  {publishingRelease ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Rocket className="h-3.5 w-3.5" />
+                  )}
+                  <span>{publishingRelease ? 'Publishing...' : 'Notify Users of Upgrade'}</span>
                 </button>
               </div>
             </section>

@@ -3095,6 +3095,7 @@ export function createApiApp() {
   >();
   const bannedEmailsSet = new Map<string, StrictBanEntryRecord>();
   const bannedIpsSet = new Map<string, StrictBanEntryRecord>();
+  const verifiedUsersSet = new Map<string, { email: string | null; updatedAt: number }>();
   const lastKnownUserIpMap = new Map<string, string>();
   const banScriptByUserIdMap = new Map<string, AiBanScriptRecord>();
   const banScriptByEmailMap = new Map<string, AiBanScriptRecord>();
@@ -3103,6 +3104,8 @@ export function createApiApp() {
   const banAppealsByEmailMap = new Map<string, BanAppealServerRecord>();
   const banScriptInFlightMap = new Map<string, Promise<AiBanScriptRecord>>();
   let aiReviewWaitHours = 6; // Default 6 hours (owner-configurable between 5 and 24 hours)
+  let pollinationsTextCooldownUntil = 0;
+  let pollinationsImageCooldownUntil = 0;
   let androidApkConfig: { packageName: string; sha256Fingerprints: string[] } = {
     packageName: (process.env.ANDROID_APK_PACKAGE_NAME || process.env.ANDROID_PACKAGE_NAME || '').trim(),
     sha256Fingerprints: (
@@ -4216,7 +4219,7 @@ export function createApiApp() {
   }
 
   async function hydrateModerationFromDb(force = false): Promise<void> {
-    if (!force && Date.now() - moderationDbHydratedAt < 10_000) return;
+    if (!force && Date.now() - moderationDbHydratedAt < 1500) return;
     moderationDbHydratedAt = Date.now();
     const sb = getSupabaseServerClient();
     if (!sb) return;
@@ -4536,7 +4539,12 @@ export function createApiApp() {
         }
 
         if (uid) {
-          if (['banned', 'suspended', 'restricted'].includes(status)) {
+          if (status === 'verified') {
+            verifiedUsersSet.set(uid, { email: email || null, updatedAt: Date.now() });
+            strictModerationUserMap.delete(uid);
+            if (email) bannedEmailsSet.delete(email);
+          } else if (['banned', 'suspended', 'restricted'].includes(status)) {
+            verifiedUsersSet.delete(uid);
             strictModerationUserMap.set(uid, {
               status,
               reason,
@@ -4557,6 +4565,7 @@ export function createApiApp() {
               });
             }
           } else {
+            verifiedUsersSet.delete(uid);
             strictModerationUserMap.delete(uid);
             if (email) bannedEmailsSet.delete(email);
           }
@@ -5404,6 +5413,8 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     if (resolvedUid) {
       const knownIp =
         lastKnownUserIpMap.get(resolvedUid) || strictModerationUserMap.get(resolvedUid)?.ip || null;
+      const keepOwnerVerified = verifiedUsersSet.has(resolvedUid);
+      const nextStatusAfterRestore: ModerationStatusValue = keepOwnerVerified ? 'verified' : 'active';
       strictModerationUserMap.delete(resolvedUid);
       if (knownIp) bannedIpsSet.delete(knownIp);
       if (sb) {
@@ -5414,7 +5425,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
             email_confirm: true,
             app_metadata: {
               ...((uData?.user?.app_metadata || {}) as Record<string, unknown>),
-              account_status: 'verified',
+              account_status: nextStatusAfterRestore,
             },
           });
         } catch {
@@ -5425,7 +5436,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
             {
               user_id: resolvedUid,
               email: cleanEmail || null,
-              status: 'verified',
+              status: nextStatusAfterRestore,
               reason: null,
               updated_by: verdictActor,
               updated_at: new Date().toISOString(),
@@ -5451,6 +5462,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
         }
       }
     }
+    moderationDbHydratedAt = 0;
   }
 
   async function maybeAutoEvaluateAppealIfReady(
@@ -5492,7 +5504,10 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     return appeal;
   }
 
-  async function evaluateCallerModeration(req: express.Request): Promise<{
+  async function evaluateCallerModeration(
+    req: express.Request,
+    forceFresh = false
+  ): Promise<{
     ownerUnlimited: boolean;
     blocked: boolean;
     status: ModerationStatusValue;
@@ -5507,7 +5522,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     appeal: BanAppealServerRecord | null;
     user: { id: string; email: string; accountStatus: string; bannedUntil: string | null } | null;
   }> {
-    await hydrateModerationFromDb(false);
+    await hydrateModerationFromDb(forceFresh);
     const user = await getVerifiedSupabaseBearerUser(req);
     if (user && user.email === OWNER_ADMIN_EMAIL) {
       return {
@@ -5533,7 +5548,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     const queryEmail =
       typeof req.query?.email === 'string' ? req.query.email.trim().toLowerCase() : '';
     const checkEmail = user?.email || bodyEmail || queryEmail || null;
-    const checkUserId =
+    let checkUserId =
       user?.id ||
       (typeof req.body?.userId === 'string' && req.body.userId.trim()
         ? req.body.userId.trim()
@@ -5541,8 +5556,26 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
           ? req.query.userId.trim()
           : '');
 
+    let lookedUpAccountStatus: string | null = user?.accountStatus || null;
+    let lookedUpBannedUntil: string | null = user?.bannedUntil || null;
+    if (!user && checkEmail && checkEmail !== OWNER_ADMIN_EMAIL) {
+      // Also resolve Supabase user record by email so signed-out login attempts still catch bans/suspensions/verification accurately
+      const byEmail = await findSupabaseUserByEmail(checkEmail);
+      if (byEmail) {
+        if (!checkUserId || checkUserId.startsWith('vbw-')) {
+          checkUserId = byEmail.id;
+        }
+        lookedUpAccountStatus = String(byEmail.appMetadata?.account_status || 'active').toLowerCase();
+        lookedUpBannedUntil = byEmail.bannedUntil;
+      }
+    }
+
     let blocked = false;
-    let effStatus: ModerationStatusValue = user?.accountStatus === 'verified' ? 'verified' : 'active';
+    const isVerifiedByOwner = Boolean(
+      (checkUserId && verifiedUsersSet.has(checkUserId)) ||
+        lookedUpAccountStatus === 'verified'
+    );
+    let effStatus: ModerationStatusValue = isVerifiedByOwner ? 'verified' : 'active';
     let reason: string | null = null;
     let strict = false;
     let matchType: 'user' | 'email' | 'ip' | null = null;
@@ -5581,9 +5614,9 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       }
     }
 
-    if (!blocked && user) {
-      const isTimeBanned = user.bannedUntil ? Date.parse(user.bannedUntil) > Date.now() : false;
-      const metaStatus = user.accountStatus as ModerationStatusValue;
+    if (!blocked && checkEmail !== OWNER_ADMIN_EMAIL) {
+      const isTimeBanned = lookedUpBannedUntil ? Date.parse(lookedUpBannedUntil) > Date.now() : false;
+      const metaStatus = (lookedUpAccountStatus || 'active') as ModerationStatusValue;
       if (isTimeBanned || ['banned', 'suspended', 'restricted'].includes(metaStatus)) {
         effStatus =
           metaStatus === 'banned' || metaStatus === 'suspended' || metaStatus === 'restricted'
@@ -5609,7 +5642,8 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       existingAppeal = await maybeAutoEvaluateAppealIfReady(existingAppeal, existingScript);
       if (existingAppeal?.status === 'ai_verified_restored') {
         blocked = false;
-        effStatus = 'verified';
+        effStatus =
+          resolvedUserId && verifiedUsersSet.has(resolvedUserId) ? 'verified' : 'active';
         reason = null;
         strict = false;
       }
@@ -8640,10 +8674,11 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
 
   app.get('/api/auth/moderation-status', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    const evalResult = await evaluateCallerModeration(req);
+    const evalResult = await evaluateCallerModeration(req, true);
     res.json({
       blocked: evalResult.blocked,
       status: evalResult.status,
+      isVerified: evalResult.status === 'verified',
       reason: evalResult.reason,
       strict: evalResult.strict,
       matchType: evalResult.matchType,
@@ -8660,7 +8695,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
   // Real-time Ban Appeal: Submit registered email + appeal details -> verify account match -> send verification link
   app.post('/api/auth/ban-appeal/submit', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    await hydrateModerationFromDb(false);
+    await hydrateModerationFromDb(true);
 
     const submittedEmail = String(req.body?.email || '').trim().toLowerCase();
     const appealDetails = String(req.body?.appealDetails || '').trim().slice(0, 1200);
@@ -8717,6 +8752,27 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
         matched: false,
         error:
           'Account mismatch: That email belongs to a different account and does not match the banned account on this session.',
+      });
+      return;
+    }
+
+    // Preserve active verified countdown timer across logouts / re-submissions so it NEVER restarts
+    const existingAppeal =
+      banAppealsByUserIdMap.get(matchedUser.id) ||
+      banAppealsByEmailMap.get(submittedEmail) ||
+      null;
+    if (
+      existingAppeal &&
+      existingAppeal.status === 'email_confirmed_waiting' &&
+      existingAppeal.reviewEligibleAt
+    ) {
+      res.json({
+        ok: true,
+        matched: true,
+        alreadyRunning: true,
+        appeal: existingAppeal,
+        message:
+          'Your email is already confirmed and your review timer is actively counting down without interruption.',
       });
       return;
     }
@@ -8844,6 +8900,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     };
 
     await persistBanAppealToDb(appeal);
+    moderationDbHydratedAt = 0;
 
     res.json({
       ok: true,
@@ -8856,7 +8913,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
   // Real-time Ban Appeal: Browser Confirmation endpoint (clicked from email link)
   app.post('/api/auth/ban-appeal/confirm', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    await hydrateModerationFromDb(false);
+    await hydrateModerationFromDb(true);
 
     const rawToken = String(req.body?.token || req.query?.token || '').trim();
     const verifiedToken = verifySignedAppealToken(rawToken);
@@ -8911,11 +8968,12 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       reviewWaitHours: waitHours,
       reviewEligibleAt,
       aiVerdictAt: null,
-      aiVerdictNote: `Browser email confirmation received at ${formatReadableDay(nowIso)}. AI security verification scheduled after ${waitHours}h review window.`,
+      aiVerdictNote: `Browser email confirmation received at ${formatReadableDay(existing?.emailConfirmedAt || nowIso)}. AI security verification scheduled after ${waitHours}h review window.`,
       reviewedByOwner: null,
     };
 
     await persistBanAppealToDb(confirmedAppeal);
+    moderationDbHydratedAt = 0;
 
     res.json({
       ok: true,
@@ -8928,8 +8986,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
   // Real-time Ban Appeal: Trigger/Check AI Final Verdict once wait timer completes
   app.post('/api/auth/ban-appeal/evaluate', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    await hydrateModerationFromDb(false);
-    const evalResult = await evaluateCallerModeration(req);
+    const evalResult = await evaluateCallerModeration(req, true);
     const appeal = evalResult.appeal;
     if (!appeal) {
       res.status(404).json({ error: 'No active appeal found for this account.' });
@@ -8953,6 +9010,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     }
 
     const updated = await maybeAutoEvaluateAppealIfReady(appeal, evalResult.banScript);
+    moderationDbHydratedAt = 0;
     res.json({
       ok: true,
       unlocked: updated?.status === 'ai_verified_restored',
@@ -9068,7 +9126,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
           status = 'banned';
         } else if (bannedUntil && Date.parse(bannedUntil) > Date.now()) {
           status = 'suspended';
-        } else if (u.email_confirmed_at) {
+        } else if (verifiedUsersSet.has(u.id)) {
           status = 'verified';
         }
 
@@ -9223,6 +9281,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
 
       let generatedBanScript: AiBanScriptRecord | null = null;
       if (['ban', 'suspend', 'restrict'].includes(action)) {
+        verifiedUsersSet.delete(userId);
         strictModerationUserMap.set(userId, {
           status: nextStatus,
           reason,
@@ -9232,6 +9291,25 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
           bannedAt: nowIso,
           updatedAt: Date.now(),
         });
+
+        // Clear any stale completed/rejected appeal from a previous cycle when newly banning
+        if (action === 'ban') {
+          const prevAppeal =
+            banAppealsByUserIdMap.get(userId) ||
+            (targetEmail ? banAppealsByEmailMap.get(targetEmail) : undefined);
+          if (
+            prevAppeal &&
+            (prevAppeal.status === 'ai_verified_restored' || prevAppeal.status === 'rejected')
+          ) {
+            banAppealsByIdMap.delete(prevAppeal.appealId);
+            banAppealsByUserIdMap.delete(userId);
+            if (targetEmail) banAppealsByEmailMap.delete(targetEmail);
+            await sb.from('user_moderation').delete().eq('user_id', `appeal:${userId}`);
+            if (targetEmail) {
+              await sb.from('user_moderation').delete().eq('user_id', `appeal-email:${targetEmail}`);
+            }
+          }
+        }
 
         if (action === 'ban' && strict) {
           if (targetEmail) {
@@ -9272,6 +9350,11 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
           // Non-blocking: evaluateCallerModeration retries if AI was momentarily busy
         }
       } else {
+        if (action === 'verify') {
+          verifiedUsersSet.set(userId, { email: targetEmail || null, updatedAt: Date.now() });
+        } else {
+          verifiedUsersSet.delete(userId);
+        }
         strictModerationUserMap.delete(userId);
         banScriptByUserIdMap.delete(userId);
         if (targetEmail) {
@@ -9336,6 +9419,8 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       } catch {
         // Non-blocking if user_moderation table hasn't been created yet
       }
+
+      moderationDbHydratedAt = 0;
 
       res.json({
         ok: true,
@@ -9506,6 +9591,8 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       // Non-blocking if user_moderation table is absent
     }
 
+    moderationDbHydratedAt = 0;
+
     const strictBans = [
       ...Array.from(bannedEmailsSet.values()),
       ...Array.from(bannedIpsSet.values()),
@@ -9578,6 +9665,8 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     } catch {
       // Non-blocking
     }
+
+    moderationDbHydratedAt = 0;
 
     const strictBans = [
       ...Array.from(bannedEmailsSet.values()),
@@ -10610,6 +10699,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         verified.email
       );
     }
+    moderationDbHydratedAt = 0;
 
     res.json({ ok: true, appeal: updated });
   });
@@ -14385,8 +14475,14 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     const modCaller = await assertCallerNotModerated(req, res);
     if (!modCaller) return;
     const rawPrompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
-    if (!rawPrompt || rawPrompt.length < 3) {
-      res.status(400).json({ error: 'Please enter a descriptive prompt (at least 3 characters).' });
+    const sourceImageDataUrl =
+      typeof req.body?.sourceImageDataUrl === 'string' &&
+      req.body.sourceImageDataUrl.startsWith('data:image/')
+        ? req.body.sourceImageDataUrl
+        : undefined;
+
+    if ((!rawPrompt || rawPrompt.length < 2) && !sourceImageDataUrl) {
+      res.status(400).json({ error: 'Please enter a descriptive prompt or attach an image.' });
       return;
     }
 
@@ -14401,43 +14497,107 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         ? Math.abs(Math.round(req.body.seed))
         : Math.floor(Math.random() * 9999999);
 
+    const effectiveRaw = rawPrompt || 'Enhance and polish this image cleanly';
     const suffix = STYLE_PROMPT_SUFFIX[style] || '';
-    const enhancedPrompt = `${rawPrompt.slice(0, 650)}${suffix}`;
+    const isEditMode = Boolean(sourceImageDataUrl);
+    const isObjectRemoval =
+      isEditMode &&
+      /\b(remove|delete|erase|take out|clean up|clear|without|hide)\b/i.test(effectiveRaw);
+    const isFaceOrPoseEdit =
+      isEditMode &&
+      /\b(face|look|turn|head|eyes|smile|same person|keep .* face|portrait|looking)\b/i.test(
+        effectiveRaw
+      );
 
-    // 1. Fast path: try Pollinations free tier first (5.5s timeout so total route always stays < 9.5s on Vercel)
-    try {
-      const pollUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
-        enhancedPrompt
-      )}?width=${dims.width}&height=${dims.height}&seed=${seed}&nologo=true`;
-      const pollRes = await fetch(pollUrl, {
-        headers: { 'User-Agent': USER_AGENT },
-        signal: AbortSignal.timeout(5500),
-      });
-      const contentType = (pollRes.headers.get('content-type') || '').split(';')[0].trim();
-      if (pollRes.ok && contentType.startsWith('image/')) {
-        const arrBuf = await pollRes.arrayBuffer();
-        if (arrBuf.byteLength > 2048) {
-          const base64 = Buffer.from(arrBuf).toString('base64');
-          res.json({
-            status: 'done',
-            imageDataUrl: `data:${contentType};base64,${base64}`,
-            mimeType: contentType,
-            prompt: rawPrompt,
-            enhancedPrompt,
-            width: dims.width,
-            height: dims.height,
-            seed,
-            provider: 'pollinations',
-          });
-          return;
+    const enhancedPrompt = isEditMode
+      ? isObjectRemoval
+        ? `${effectiveRaw.slice(0, 500)}, seamless background fill, keep exact original subject, face, lighting, and surrounding scene untouched, high detail realistic photo`
+        : isFaceOrPoseEdit
+          ? `${effectiveRaw.slice(0, 500)}, preserve exact facial identity, skin tone, hair, outfit, and scene of the reference person, natural head turn and gaze, crisp photorealistic portrait${suffix}`
+          : `${effectiveRaw.slice(0, 550)}, maintain reference subject identity and composition cleanly${suffix}`
+      : `${effectiveRaw.slice(0, 650)}${suffix}`;
+
+    // 1. Fast direct path for text-to-image ONLY (skip when Cloud Run IP is on cooldown or when editing a reference photo)
+    if (!isEditMode && Date.now() >= pollinationsImageCooldownUntil) {
+      try {
+        const pollUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(
+          enhancedPrompt
+        )}?width=${dims.width}&height=${dims.height}&seed=${seed}&nologo=true`;
+        const pollRes = await fetch(pollUrl, {
+          headers: { 'User-Agent': USER_AGENT },
+          signal: AbortSignal.timeout(5500),
+        });
+        const contentType = (pollRes.headers.get('content-type') || '').split(';')[0].trim();
+        if (pollRes.ok && contentType.startsWith('image/')) {
+          const arrBuf = await pollRes.arrayBuffer();
+          if (arrBuf.byteLength > 2048) {
+            const base64 = Buffer.from(arrBuf).toString('base64');
+            res.json({
+              status: 'done',
+              imageDataUrl: `data:${contentType};base64,${base64}`,
+              mimeType: contentType,
+              prompt: effectiveRaw,
+              enhancedPrompt,
+              width: dims.width,
+              height: dims.height,
+              seed,
+              provider: 'pollinations',
+            });
+            return;
+          }
+        } else if (pollRes.status === 402 || pollRes.status === 429 || pollRes.status === 503) {
+          pollinationsImageCooldownUntil = Date.now() + 45_000;
         }
+      } catch {
+        // Fall through cleanly to AI Horde fast workers
       }
-    } catch {
-      // Fall through cleanly to AI Horde async cluster
     }
 
-    // 2. Reliable Free Distributed Cluster: submit AI Horde job immediately and let client poll /api/images/status/:jobId
+    // 2. Reliable Distributed Cluster (supports both Text-to-Image & Real Reference Photo img2img Editing!)
     try {
+      let sourceImageBase64: string | undefined;
+      if (sourceImageDataUrl) {
+        const match = /^data:image\/[a-zA-Z0-9.+-]+;base64,(.+)$/.exec(sourceImageDataUrl);
+        if (!match?.[1]) {
+          res.status(400).json({ error: 'Uploaded reference image format could not be read.' });
+          return;
+        }
+        sourceImageBase64 = match[1];
+      }
+
+      const hordeModels =
+        style === 'anime' && !isEditMode
+          ? ['Nova Anime XL', 'MeinaMix', 'Flat-2D Animerge', 'Deliberate']
+          : ['AlbedoBase XL 3.1', 'Deliberate', "ICBINP - I Can't Believe It's Not Photography", 'stable_diffusion'];
+
+      const hordeBody: Record<string, unknown> = {
+        prompt: isEditMode
+          ? `${enhancedPrompt} ### deformed face, different person, blurry, mutated, distorted anatomy, extra limbs, watermark, text artifact`
+          : `${enhancedPrompt} ### blurry, low quality, deformed, watermark`,
+        models: hordeModels,
+        params: {
+          sampler_name: 'k_euler_a',
+          cfg_scale: isEditMode ? 7.5 : 7,
+          seed: String(seed),
+          steps: isEditMode ? 22 : 18,
+          width: dims.width,
+          height: dims.height,
+          n: 1,
+          ...(isEditMode
+            ? { denoising_strength: isObjectRemoval ? 0.43 : isFaceOrPoseEdit ? 0.48 : 0.56 }
+            : {}),
+        },
+        nsfw: false,
+        censor_nsfw: true,
+        trusted_workers: false,
+        r2: true,
+      };
+
+      if (sourceImageBase64) {
+        hordeBody.source_image = sourceImageBase64;
+        hordeBody.source_processing = 'img2img';
+      }
+
       const hordeReq = await fetch('https://aihorde.net/api/v2/generate/async', {
         method: 'POST',
         headers: {
@@ -14446,23 +14606,8 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           'Client-Agent': 'VeriBox:1.0:veribox.app',
           'User-Agent': USER_AGENT,
         },
-        body: JSON.stringify({
-          prompt: enhancedPrompt,
-          params: {
-            sampler_name: 'k_euler_a',
-            cfg_scale: 7,
-            seed: String(seed),
-            steps: 18,
-            width: dims.width,
-            height: dims.height,
-            n: 1,
-          },
-          nsfw: false,
-          censor_nsfw: true,
-          trusted_workers: false,
-          r2: true,
-        }),
-        signal: AbortSignal.timeout(3500),
+        body: JSON.stringify(hordeBody),
+        signal: AbortSignal.timeout(6500),
       });
 
       const hordeData = await readUpstreamJson<{ id?: string; message?: string }>(hordeReq);
@@ -14473,13 +14618,14 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       res.status(202).json({
         status: 'pending',
         jobId: hordeData.id,
-        provider: 'AI Horde',
+        isEdit: isEditMode,
+        provider: isEditMode ? 'VeriBox Photo Editor' : 'VeriBox Studio',
         queuePosition: 0,
-        waitTime: 12,
+        waitTime: isEditMode ? 14 : 10,
         width: dims.width,
         height: dims.height,
         seed,
-        prompt: rawPrompt,
+        prompt: effectiveRaw,
         enhancedPrompt,
       });
     } catch (err) {
@@ -14578,7 +14724,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         jobId,
         imageDataUrl: dataUrl,
         mimeType,
-        provider: firstGen.model ? `AI Horde (${firstGen.model})` : 'AI Horde',
+        provider: firstGen.model ? `AI Studio (${firstGen.model})` : 'AI Studio',
       });
     } catch (err) {
       res.status(502).json({
@@ -14588,39 +14734,17 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   });
 
   // ==========================================
-  // VeriBox AI Assistant Chat + Photo Vision + Image Intent Router
+  // VeriBox AI Assistant Chat + Photo Vision + Image/Edit Intent Router
   // ==========================================
-  const VERIBOX_AI_SYSTEM_PROMPT = `You are VeriBox AI, the friendly, intelligent assistant inside the VeriBox web app.
-You answer user questions naturally and conversationally, assist with VeriBox features, inspect and describe uploaded photos, and recognize when users want to generate or transform images.
+  const VERIBOX_AI_CHAT_SYSTEM_PROMPT = `You are VeriBox AI, the friendly, intelligent assistant inside VeriBox.
+Speak naturally, warmly, and clearly like a smart human assistant. You can converse freely on any topic, explain VeriBox features (@${CUSTOM_EMAIL_DOMAIN} emails, virtual OTP numbers with auto-refunds, Paystack wallet, owner verification badge), inspect uploaded photos, and give concise helpful answers.
+Never pretend you can code/build/deploy a standalone external software app for the user — be honest if asked to build an app, and offer brainstorming or logo/visual design help instead.`;
 
-Guidelines on Truthfulness & Capabilities:
-- Answer all questions naturally, conversationally, and helpfully. Speak like a thoughtful, capable human assistant.
-- Be completely honest about what you can and cannot do:
-  * If a user asks you to build, code, program, develop, or deploy an entire app, website, or software (e.g. "Build me an app", "Write an app for me"):
-    Clearly and truthfully tell them that you cannot build, program, or deploy apps for them because you are not a software development or code-execution agent.
-    Explain what you CAN do instead: you can chat, answer questions, explain VeriBox features, brainstorm app concepts and features, or create logos and visual design concepts in the image studio.
-  * You CAN generate images, logos, artwork, and visual designs.
-  * You CAN answer questions about VeriBox: temporary @${CUSTOM_EMAIL_DOMAIN} email inboxes (free and custom ₦50 username), virtual phone numbers & OTPs with automatic refunds, Paystack wallet funding, airtime balance, and security.
-  * You CAN chat naturally on any topic, provide explanations, summarize text, or assist with brainstorming.
+  const VERIBOX_AI_ROUTER_SYSTEM_PROMPT = `${VERIBOX_AI_CHAT_SYSTEM_PROMPT}
 
-Classification & Output format:
-You MUST return strict JSON with keys: "intent", "reply", and "imagePrompt".
-1. "intent": "generate_image"
-   Set intent to "generate_image" whenever:
-   - The user asks to create, generate, draw, paint, sketch, render, design, make, transform, or recreate an image, picture, photo, artwork, logo, avatar, wallpaper, or visual illustration.
-   - The user uploaded an image and asked to "create an image of this and send it back to me", "make a 3D version of this", "draw this", "turn this into an anime picture", etc.
-   In that case:
-   - "reply": write a warm, friendly confirmation (e.g., "Creating that image for you now!").
-   - "imagePrompt": write a rich, vivid English visual prompt describing the scene, lighting, style, composition, and subject matter (incorporating details from any uploaded photo if they asked to recreate or adapt it).
-2. "intent": "chat"
-   Set intent to "chat" for everything else:
-   - Normal greetings, chit-chat, conversational questions, philosophy, advice, math, general knowledge.
-   - Questions asking you to build an app (reply honestly explaining your capabilities as outlined above).
-   - Questions asking you to describe or inspect an uploaded photo without asking to generate a new image.
-   - Questions about VeriBox features and how to use the app.
-   In that case:
-   - "reply": write a natural, conversational, clear, and helpful answer.
-   - "imagePrompt": set to empty string "".`;
+Return strict JSON with keys: "intent", "reply", and "imagePrompt".
+1. "intent": "generate_image" when user asks to create, generate, draw, paint, render, design, OR edit/modify/remove objects/change head or gaze direction on a photo.
+2. "intent": "chat" for normal conversation, general knowledge, or asking you to inspect/describe a photo without creating or editing an image.`;
 
   function parseAiJsonReply(rawText: string): {
     intent: 'chat' | 'generate_image';
@@ -14670,13 +14794,13 @@ You MUST return strict JSON with keys: "intent", "reply", and "imagePrompt".
       return false;
     }
 
-    // Photo recreation / transformation requests (especially when user attached an image)
+    // Photo editing, face/pose/gaze direction, object removal, or recreation with uploaded image
     if (hasImage) {
       if (
-        /\b(create|make|generate|draw|paint|transform|turn|convert|render|recreate|produce|send)\b.{0,40}\b(image|picture|photo|illustration|art|drawing|this|it|version|portrait|logo|avatar)\b/i.test(
+        /\b(create|make|generate|draw|paint|transform|turn|convert|render|recreate|produce|send|edit|change|remove|delete|erase|take\s+out|clean|fix|replace|add|put|adjust|keep|face|look|looking|smile|restyle)\b/i.test(
           t
         ) ||
-        /\b(of this|from this|like this|into this|send it back|send me|remake|re-render)\b/i.test(
+        /\b(of this|from this|like this|into this|in this image|on this photo|face here|look here|look at|same person|same face|send it back|send me|remake|re-render)\b/i.test(
           t
         )
       ) {
@@ -14686,7 +14810,7 @@ You MUST return strict JSON with keys: "intent", "reply", and "imagePrompt".
 
     // Direct image generation triggers
     const directKeywords =
-      /\b(generate|create|draw|paint|sketch|render|design|illustrate|make)\b.{0,35}\b(image|picture|photo|logo|art|artwork|wallpaper|avatar|portrait|illustration|banner|icon|poster|drawing|visual|graphic)\b/i;
+      /\b(generate|create|draw|paint|sketch|render|design|illustrate|make|edit)\b.{0,35}\b(image|picture|photo|logo|art|artwork|wallpaper|avatar|portrait|illustration|banner|icon|poster|drawing|visual|graphic)\b/i;
     const shortStarters =
       /^(draw\s+me|draw\s+a|paint\s+a|generate\s+a|generate\s+an|create\s+a|create\s+an|make\s+a|make\s+an|render\s+a|design\s+a)\b/i;
     const imageOf =
@@ -14713,55 +14837,38 @@ You MUST return strict JSON with keys: "intent", "reply", and "imagePrompt".
   function buildVisualImagePrompt(
     rawText: string,
     style = 'photorealistic',
-    aspectRatio = '1:1',
+    _aspectRatio = '1:1',
     hasImage = false
   ): string {
     style = style || 'photorealistic';
     let prompt = (rawText || '').trim();
 
-    const metaPhotoPhrases = [
-      /^(please\s+)?(create|make|generate|draw|paint|sketch|render)\s+(an?\s+)?(image|picture|photo|art|artwork|illustration)?\s*(of\s+this|from\s+this|like\s+this)?\s*(and\s+send\s+it\s+back\s+to\s+me|and\s+send\s+it\s+back|and\s+send\s+to\s+me|back\s+to\s+me)?$/i,
-      /^(create|make|generate)\s+(an?\s+)?image\s+of\s+this$/i,
-      /^(recreate|remake|redraw|paint)\s+this$/i,
-      /^(creates?|making)\s+an?\s+image\s+of\s+this/i,
-    ];
-
-    const isMetaOnly = metaPhotoPhrases.some((r) => r.test(prompt));
-
-    if (isMetaOnly && hasImage) {
-      prompt =
-        'Stunning, highly detailed artistic reinterpretation of the visual subject, vibrant cinematic lighting, crisp focus, elegant composition, high resolution digital artwork';
-    } else if (hasImage) {
-      prompt = prompt
-        .replace(
-          /^(please\s+)?(create|generate|make|draw|paint|render)\s+(an?\s+)?(image|picture|photo|art|artwork)?\s*(of\s+this|from\s+this|like\s+this)?\s*(and\s+send\s+it\s+back(\s+to\s+me)?|send\s+it\s+back)?/i,
-          ''
-        )
-        .replace(
-          /\b(and\s+send\s+it\s+back\s+to\s+me|send\s+it\s+back\s+to\s+me|send\s+it\s+back)\b/gi,
-          ''
-        )
+    if (hasImage) {
+      const cleaned = prompt
+        .replace(/\b(please|kindly|can you|could you)\b/gi, '')
+        .replace(/\b(send it back to me|send it back|in this image|on this image|this image)\b/gi, '')
         .trim();
-      if (!prompt) {
-        prompt =
-          'Artistic high-definition reimagining with beautiful lighting, vibrant color palette, polished aesthetic, intricate detail';
-      } else {
-        prompt = `${prompt}, artistic visual representation, high detail, balanced composition`;
+      if (!cleaned) {
+        return 'Enhanced high-definition portrait preserving the exact subject identity, lighting, and natural background';
       }
-    } else {
-      prompt = prompt
-        .replace(
-          /^(please\s+)?(generate|create|draw|paint|render|make)\s+(me\s+)?(an?\s+)?(image|picture|photo|illustration|artwork)\s+of\s+/i,
-          ''
-        )
-        .replace(
-          /^(please\s+)?(generate|create|draw|paint|render|make)\s+(me\s+)?(an?\s+)?/i,
-          ''
-        )
-        .trim();
-      if (!prompt) {
-        prompt = 'Vibrant creative artwork, high resolution, detailed lighting';
+      if (/\b(remove|delete|erase|take out|clean|hide)\b/i.test(cleaned)) {
+        return `${cleaned}, cleanly inpainted background, keep the main subject, face, lighting, and surrounding photo identical and natural`;
       }
+      if (/\b(face|look|turn|head|eyes|smile|same face|same person)\b/i.test(cleaned)) {
+        return `${cleaned}, keep the exact same person, facial features, skin tone, hair, and clothing from the reference photo, natural realistic lighting`;
+      }
+      return `${cleaned}, keeping the reference subject identity and natural scene details`;
+    }
+
+    prompt = prompt
+      .replace(
+        /^(please\s+)?(generate|create|draw|paint|render|make)\s+(me\s+)?(an?\s+)?(image|picture|photo|illustration|artwork)\s+of\s+/i,
+        ''
+      )
+      .replace(/^(please\s+)?(generate|create|draw|paint|render|make)\s+(me\s+)?(an?\s+)?/i, '')
+      .trim();
+    if (!prompt) {
+      prompt = 'Vibrant creative artwork, high resolution, detailed lighting';
     }
 
     const styleKeywords: Record<string, string> = {
@@ -14783,64 +14890,39 @@ You MUST return strict JSON with keys: "intent", "reply", and "imagePrompt".
     return prompt;
   }
 
-  function generateDynamicConversationalReply(
+  function generateFastLocalReplyIfKnown(
     userPrompt: string,
-    history?: Array<{ role?: string; text?: string }>,
     hasImage = false
-  ): string {
+  ): string | null {
     const p = (userPrompt || '').trim();
     const lower = p.toLowerCase();
 
-    // 1. Truthful handling of app building / coding requests
     if (isAppBuildingOrCodingRequest(lower)) {
       return (
-        "To be completely honest with you, I cannot build, code, or deploy an entire application for you directly. I am not configured as an autonomous software developer or code-execution agent. " +
-        "However, as VeriBox AI, I can certainly help you brainstorm app concepts, outline features, design user journeys, or generate app logos and UI concepts in the creative studio! What kind of application are you planning to build?"
+        "To be completely honest with you, I cannot build, code, or deploy an entire application for you directly. " +
+        "However, I can chat with you about ideas, outline app features, explain VeriBox tools, or generate custom logos and concept artwork right here!"
       );
     }
 
-    // 2. Greetings and casual talk
-    if (/^(hi|hello|hey|yo|good morning|good afternoon|good evening|howdy|sup)\b/i.test(lower)) {
-      return "Hello! How can I help you today? Feel free to ask me anything about VeriBox, chat about any topic, or ask me to generate a custom image or logo for you.";
+    if (/^(hi|hello|hey|yo|good morning|good afternoon|good evening|howdy|sup)[!.?\s]*$/i.test(lower)) {
+      return "Hey! Good to hear from you. What's on your mind today—want to chat, create or edit an image, or get help with VeriBox?";
     }
-    if (/^(how are you|how do you do|how's it going|how are things)\b/i.test(lower)) {
-      return "I'm doing well, thank you for asking! How are things on your side? Let me know if you need help with temporary emails, phone numbers, or want to create something in the image studio.";
+    if (/^(how are you|how's it going|how are things)[?!.\s]*$/i.test(lower)) {
+      return "I'm doing great, thanks for asking! How's your day going? Ask me anything or drop a photo if you want to edit or create visuals.";
     }
-    if (/^(who are you|what are you|what is your name)\b/i.test(lower)) {
-      return "I'm VeriBox AI, your built-in assistant in VeriBox. I can chat normally, answer questions, explain VeriBox features (disposable emails, phone OTPs, wallet), inspect photos, and generate free AI images and artwork.";
+    if (/^(who are you|what is your name)[?!.\s]*$/i.test(lower)) {
+      return "I'm VeriBox AI—your built-in assistant for natural conversation, general Q&A, creating artwork, and editing uploaded photos.";
     }
-    if (/^(what can you do|what are your features|help me)\b/i.test(lower)) {
-      return (
-        "Here's what I can do for you:\n" +
-        "• Chat normally and answer everyday questions or brainstorm ideas\n" +
-        `• Explain VeriBox features like @${CUSTOM_EMAIL_DOMAIN} disposable emails, virtual phone numbers for OTPs, and wallet management\n` +
-        "• Generate 100% free AI images, logos, 3D renders, and anime art\n" +
-        "• Recreate or transform photos you upload into new artistic renders\n" +
-        "What would you like to explore today?"
-      );
+    if (/^(thank you|thanks|thx|appreciate it)[!.\s]*$/i.test(lower)) {
+      return "Anytime! Let me know whenever you need anything else.";
     }
-    if (/^(thank you|thanks|thx|appreciate it)\b/i.test(lower)) {
-      return "You're very welcome! If there's anything else you need, just let me know.";
+    if (/\b(veribox|custom email|temporary email|temp mail|inbox)\b/i.test(lower) && p.length < 110) {
+      return `VeriBox gives you live @${CUSTOM_EMAIL_DOMAIN} email inboxes with instant OTP code copying. You get 5 free random addresses daily, or you can create a custom password-protected address for ₦50 in Create.`;
     }
-
-    // 3. VeriBox domain queries
-    if (/\b(veribox|custom email|domain|temporary email|temp mail|inbox)\b/i.test(lower)) {
-      return `VeriBox provides secure disposable @${CUSTOM_EMAIL_DOMAIN} email inboxes with real-time auto-refresh, instant code copying, and multi-address management. You can generate free temporary addresses or create a password-protected custom address for ₦50 from your wallet.`;
+    if (hasImage && p.length < 25) {
+      return "I can see your uploaded photo! Tell me what you'd like to do—for example, 'keep the same face and make him look toward the camera', 'remove the background object', or ask me anything about it.";
     }
-    if (/\b(phone number|otp|sms|virtual number|grizzly|5sim|verification code)\b/i.test(lower)) {
-      return "VeriBox provides virtual verification phone numbers across 200+ countries for WhatsApp, Telegram, TikTok, Google, PayPal, and more. When you order a number, you only pay after an SMS arrives—if cancelled or expired without receiving a code, the full amount is immediately refunded to your wallet.";
-    }
-    if (/\b(wallet|deposit|fund|paystack|naira|balance|airtime)\b/i.test(lower)) {
-      return "Your VeriBox wallet holds real Naira funded securely via Paystack. You can use your balance to create custom email addresses or buy virtual verification phone numbers. Your balance updates instantly and stays synchronized across all tabs.";
-    }
-
-    // 4. Questions about uploaded photos
-    if (hasImage) {
-      return "I see the photo you uploaded! You can ask me to recreate this image with creative styles (like 3D, anime, photorealistic, or cyberpunk), design a logo based on it, or ask any questions you have.";
-    }
-
-    // 5. Thoughtful fallback for general conversational questions
-    return `That's an interesting question! Regarding "${p.slice(0, 80)}", I'm here to chat, help brainstorm ideas, explain VeriBox features, or generate custom AI images and visual artwork for you. Could you share a bit more detail about what you'd like to achieve?`;
+    return null;
   }
 
   app.post('/api/ai/chat', async (req, res) => {
@@ -14856,7 +14938,7 @@ You MUST return strict JSON with keys: "intent", "reply", and "imagePrompt".
       typeof req.body?.imageDataUrl === 'string' && req.body.imageDataUrl.startsWith('data:image/')
         ? req.body.imageDataUrl
         : undefined;
-    const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-8) : [];
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-10) : [];
 
     if (!message && !imageDataUrl) {
       res.status(400).json({ error: 'Please type a message or attach an image.' });
@@ -14864,10 +14946,9 @@ You MUST return strict JSON with keys: "intent", "reply", and "imagePrompt".
     }
 
     const userPromptText =
-      message || (imageDataUrl ? 'Recreate this uploaded image as an artistic visual render.' : '');
+      message || (imageDataUrl ? 'Enhance and polish this uploaded photo nicely.' : '');
     const hasImage = Boolean(imageDataUrl);
 
-    // Parse base64 payload if user attached a photo
     let inlineImage: { mimeType: string; data: string } | null = null;
     if (imageDataUrl) {
       const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(imageDataUrl);
@@ -14877,44 +14958,32 @@ You MUST return strict JSON with keys: "intent", "reply", and "imagePrompt".
     }
 
     const geminiKey = String(process.env.GEMINI_API_KEY || '').trim();
-
-    // Check if user is asking to build an app (honest truthful boundary)
     const isAppBuild = isAppBuildingOrCodingRequest(userPromptText);
-
-    // Check if request is an image generation request
     const isImgIntent =
-      mode === 'image' || (!isAppBuild && mode !== 'chat' && isImageGenerationIntent(userPromptText, hasImage));
+      mode === 'image' ||
+      (!isAppBuild && mode !== 'chat' && isImageGenerationIntent(userPromptText, hasImage));
 
-    // ==========================================
-    // PATH 1: User explicitly or implicitly requested image generation
-    // ==========================================
+    // PATH 1: Image creation OR Reference Photo Editing
     if (isImgIntent) {
-      // If Gemini API is available and user attached a photo, use Gemini multimodal to refine the visual prompt
       if (geminiKey && inlineImage) {
         try {
           const ai = new GoogleGenAI({
             apiKey: geminiKey,
-            httpOptions: {
-              headers: {
-                'User-Agent': 'aistudio-build',
-              },
-            },
+            httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
           });
-
-          const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
-          if (inlineImage) {
-            parts.push({ inlineData: inlineImage });
-          }
-          parts.push({
-            text: `User request: "${userPromptText}"\nSelected style: ${style}\nTarget aspect ratio: ${aspectRatio}\nReturn JSON with intent="generate_image", a warm reply in "reply", and a rich, detailed visual English prompt in "imagePrompt" incorporating visual details from the user's uploaded photo if present.`,
-          });
-
           const response: GenerateContentResponse = await Promise.race([
             ai.models.generateContent({
               model: 'gemini-4-hydrogen',
-              contents: { parts },
+              contents: {
+                parts: [
+                  { inlineData: inlineImage },
+                  {
+                    text: `User request: "${userPromptText}"\nSelected style: ${style}\nReturn JSON with intent="generate_image", a friendly short reply in "reply", and a detailed visual prompt in "imagePrompt" that preserves the exact face/subject in the uploaded photo while applying the user's edit request.`,
+                  },
+                ],
+              },
               config: {
-                systemInstruction: VERIBOX_AI_SYSTEM_PROMPT,
+                systemInstruction: VERIBOX_AI_ROUTER_SYSTEM_PROMPT,
                 responseMimeType: 'application/json',
                 responseSchema: {
                   type: Type.OBJECT,
@@ -14927,62 +14996,63 @@ You MUST return strict JSON with keys: "intent", "reply", and "imagePrompt".
               },
             }),
             new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error('Gemini vision timeout')), 5000)
+              setTimeout(() => reject(new Error('Gemini vision timeout')), 6000)
             ),
           ]);
-
           const parsed = parseAiJsonReply(response.text || '');
           res.json({
             intent: 'generate_image',
-            reply: parsed.reply || (hasImage ? 'Creating an artistic reinterpretation of your image now!' : 'Creating that image for you now!'),
-            imagePrompt: parsed.imagePrompt || buildVisualImagePrompt(userPromptText, style, aspectRatio, hasImage),
+            reply:
+              parsed.reply ||
+              (hasImage
+                ? 'Editing your photo while keeping the subject intact...'
+                : 'Creating that image for you now!'),
+            imagePrompt:
+              parsed.imagePrompt || buildVisualImagePrompt(userPromptText, style, aspectRatio, hasImage),
+            useReferenceImage: hasImage,
             provider: 'Gemini AI',
           });
           return;
         } catch (geminiErr) {
-          console.warn('Gemini image refiner fallback:', geminiErr instanceof Error ? geminiErr.message : geminiErr);
+          console.warn(
+            'Gemini image refiner fallback:',
+            geminiErr instanceof Error ? geminiErr.message : geminiErr
+          );
         }
       }
 
-      // Fast, non-failing direct visual prompt formulation (handles uploaded photos seamlessly)
       const visualPrompt = buildVisualImagePrompt(userPromptText, style, aspectRatio, hasImage);
       res.json({
         intent: 'generate_image',
-        reply: hasImage ? 'Creating an artistic reinterpretation of your image now!' : 'Creating that image for you now!',
+        reply: hasImage
+          ? 'Editing your uploaded photo now while keeping your subject intact!'
+          : 'Creating that image for you now!',
         imagePrompt: visualPrompt,
+        useReferenceImage: hasImage,
         provider: 'VeriBox AI',
       });
       return;
     }
 
-    // ==========================================
-    // PATH 2: Normal conversational chat / Q&A / capability questions
-    // ==========================================
-
-    // If user asked to build/code an app, deliver the honest, truthful explanation immediately
-    if (isAppBuild) {
-      const honestReply = generateDynamicConversationalReply(userPromptText, rawHistory, hasImage);
+    // PATH 2: Fast deterministic answer for quick greetings / honest capability boundary
+    const instantReply = generateFastLocalReplyIfKnown(userPromptText, hasImage);
+    if (instantReply) {
       res.json({
         intent: 'chat',
-        reply: honestReply,
+        reply: instantReply,
         imagePrompt: '',
         provider: 'VeriBox AI',
       });
       return;
     }
 
-    // Try Gemini if available
+    // PATH 3: Server-side Gemini 4 Hydrogen when GEMINI_API_KEY is available
     if (geminiKey) {
       try {
         const ai = new GoogleGenAI({
           apiKey: geminiKey,
-          httpOptions: {
-            headers: {
-              'User-Agent': 'aistudio-build',
-            },
-          },
+          httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
         });
-
         const historyText = rawHistory
           .filter(
             (h: unknown): h is { role: string; text: string } =>
@@ -14994,80 +15064,79 @@ You MUST return strict JSON with keys: "intent", "reply", and "imagePrompt".
           )
           .join('\n');
 
-        const combinedText = `${historyText ? `Recent conversation:\n${historyText}\n\n` : ''}User: ${userPromptText}`;
-
         const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
         if (inlineImage) {
           parts.push({ inlineData: inlineImage });
         }
-        parts.push({ text: combinedText });
+        parts.push({
+          text: `${historyText ? `Recent conversation:\n${historyText}\n\n` : ''}User: ${userPromptText}`,
+        });
 
         const response: GenerateContentResponse = await Promise.race([
           ai.models.generateContent({
             model: 'gemini-4-hydrogen',
             contents: { parts },
             config: {
-              systemInstruction: VERIBOX_AI_SYSTEM_PROMPT,
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  intent: { type: Type.STRING },
-                  reply: { type: Type.STRING },
-                  imagePrompt: { type: Type.STRING },
-                },
-              },
+              systemInstruction: VERIBOX_AI_CHAT_SYSTEM_PROMPT,
             },
           }),
           new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error('Gemini chat timeout')), 5000)
+            setTimeout(() => reject(new Error('Gemini chat timeout')), 7000)
           ),
         ]);
 
-        const parsed = parseAiJsonReply(response.text || '');
-        res.json({
-          intent: 'chat',
-          reply: parsed.reply,
-          imagePrompt: '',
-          provider: 'Gemini AI',
-        });
-        return;
+        const rawOut = (response.text || '').trim();
+        if (rawOut) {
+          res.json({
+            intent: 'chat',
+            reply: rawOut,
+            imagePrompt: '',
+            provider: 'Gemini AI',
+          });
+          return;
+        }
       } catch (geminiChatErr) {
-        console.warn('Gemini chat fallback:', geminiChatErr instanceof Error ? geminiChatErr.message : geminiChatErr);
+        console.warn(
+          'Gemini chat fallback:',
+          geminiChatErr instanceof Error ? geminiChatErr.message : geminiChatErr
+        );
       }
     }
 
-    // Try free upstream text LLM with clean text (omitting raw base64 data URLs to prevent 402 error)
-    try {
-      const cleanPrompt = hasImage
-        ? `${userPromptText} (Note: The user attached a photo to this message.)`
-        : userPromptText;
-
-      const upstreamMessages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
-        {
-          role: 'system',
-          content: `${VERIBOX_AI_SYSTEM_PROMPT}\nAlways respond naturally, conversationally, and truthfully. Respond in valid JSON: {"intent":"chat","reply":"..."}`,
-        },
-      ];
-
-      for (const item of rawHistory) {
-        if (item && typeof item.text === 'string' && item.text.trim()) {
-          upstreamMessages.push({
-            role: item.role === 'assistant' ? 'assistant' : 'user',
-            content: item.text.slice(0, 600),
-          });
-        }
-      }
-
-      upstreamMessages.push({
-        role: 'user',
-        content: cleanPrompt,
-      });
-
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 6500);
-
+    // PATH 4: Free natural conversational LLM via Pollinations (skip if server IP is on 45s cooldown)
+    if (Date.now() >= pollinationsTextCooldownUntil) {
       try {
+        const upstreamMessages: Array<{
+          role: 'system' | 'user' | 'assistant';
+          content:
+            | string
+            | Array<
+                | { type: 'text'; text: string }
+                | { type: 'image_url'; image_url: { url: string } }
+              >;
+        }> = [{ role: 'system', content: VERIBOX_AI_CHAT_SYSTEM_PROMPT }];
+
+        for (const item of rawHistory) {
+          if (item && typeof item.text === 'string' && item.text.trim()) {
+            upstreamMessages.push({
+              role: item.role === 'assistant' ? 'assistant' : 'user',
+              content: item.text.slice(0, 700),
+            });
+          }
+        }
+
+        if (imageDataUrl) {
+          upstreamMessages.push({
+            role: 'user',
+            content: [
+              { type: 'text', text: userPromptText },
+              { type: 'image_url', image_url: { url: imageDataUrl } },
+            ],
+          });
+        } else {
+          upstreamMessages.push({ role: 'user', content: userPromptText });
+        }
+
         const pollReq = await fetch('https://text.pollinations.ai/openai', {
           method: 'POST',
           headers: {
@@ -15075,40 +15144,39 @@ You MUST return strict JSON with keys: "intent", "reply", and "imagePrompt".
             'User-Agent': USER_AGENT,
           },
           body: JSON.stringify({
+            model: 'openai',
             messages: upstreamMessages,
-            jsonMode: true,
           }),
-          signal: controller.signal,
+          signal: AbortSignal.timeout(7000),
         });
 
         if (pollReq.ok) {
           const pollData = (await pollReq.json()) as {
             choices?: Array<{ message?: { content?: string } }>;
           };
-          const rawReply = pollData.choices?.[0]?.message?.content || '';
-          if (rawReply.trim()) {
-            const parsed = parseAiJsonReply(rawReply);
+          const rawReply = (pollData.choices?.[0]?.message?.content || '').trim();
+          if (rawReply) {
             res.json({
               intent: 'chat',
-              reply: parsed.reply,
+              reply: rawReply,
               imagePrompt: '',
               provider: 'VeriBox AI',
             });
             return;
           }
+        } else if (pollReq.status === 402 || pollReq.status === 429) {
+          pollinationsTextCooldownUntil = Date.now() + 45_000;
         }
-      } finally {
-        clearTimeout(timer);
+      } catch {
+        // Fall through to client browser AI fallback
       }
-    } catch {
-      // Fall through to bulletproof conversational engine
     }
 
-    // Bulletproof conversational engine: guarantees natural, articulate replies with zero 502/402 failures
-    const dynamicReply = generateDynamicConversationalReply(userPromptText, rawHistory, hasImage);
+    // Tell frontend to invoke free browser-IP LLM directly so shared Cloud Run IP limits never block real conversation
     res.json({
       intent: 'chat',
-      reply: dynamicReply,
+      needsClientAiFallback: true,
+      reply: '',
       imagePrompt: '',
       provider: 'VeriBox AI',
     });

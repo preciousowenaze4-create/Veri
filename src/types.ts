@@ -452,6 +452,7 @@ export interface StrictBanEntry {
 export interface UserModerationLockoutState {
   blocked: boolean;
   status: UserModerationStatus;
+  isVerified?: boolean;
   reason: string | null;
   strict: boolean;
   matchType?: 'user' | 'email' | 'ip' | null;

@@ -74,11 +74,13 @@ import {
   type BackgroundSourcePreference,
 } from './BackgroundLayer';
 import { PWAInstallButton } from './PWAInstallButton';
+import { VerifiedBadge } from './VerifiedBadge';
 
 export type ProfileSubTab = 'account' | 'transfers' | 'admin';
 
 interface ProfileTabProps {
   isAuthenticated: boolean;
+  isAccountVerified?: boolean;
   isOwnerAdmin?: boolean;
   ownerEmail?: string;
   emailDomain?: string;
@@ -222,6 +224,7 @@ type AdminTransferFilter = 'all' | 'p2p_transfer' | 'deposit' | 'debit' | 'refun
 
 export function ProfileTab({
   isAuthenticated,
+  isAccountVerified = false,
   isOwnerAdmin = false,
   ownerEmail = 'preciousddkid@gmail.com',
   emailDomain = 'veribox.name.ng',
@@ -846,8 +849,8 @@ export function ProfileTab({
                   ? userName || userEmail || 'VeriBox Account'
                   : 'Guest Preview'}
               </h2>
-              {isAuthenticated && (
-                <CheckCircle2 className="h-4 w-4 text-[#D4AF37]" aria-label="Verified" />
+              {isAuthenticated && isAccountVerified && (
+                <VerifiedBadge size="md" />
               )}
               {isOwnerAdmin && (
                 <span className="rounded-full bg-[#D4AF37] px-2 py-0.5 font-mono text-[10px] font-black uppercase text-[#0A0906]">
@@ -2727,15 +2730,17 @@ export function ProfileTab({
                             <button
                               type="button"
                               disabled={busy}
-                              onClick={() => onModerateUser(u.id, 'verify')}
+                              onClick={() =>
+                                onModerateUser(u.id, u.status === 'verified' ? 'restore' : 'verify')
+                              }
                               className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
                                 u.status === 'verified'
-                                  ? 'border-[#D4AF37] bg-[#D4AF37] text-[#0A0906]'
-                                  : 'border-[#D4AF37]/40 bg-[#D4AF37]/10 text-[#8A6208] hover:bg-[#D4AF37]/20 dark:text-[#F5D77A]'
+                                  ? 'border-[#1D9BF0] bg-[#1D9BF0] text-white'
+                                  : 'border-[#1D9BF0]/45 bg-[#1D9BF0]/10 text-[#1D9BF0] hover:bg-[#1D9BF0]/20'
                               }`}
                             >
                               <UserCheck className="h-3 w-3" />
-                              <span>{u.status === 'verified' ? 'Verified' : 'Verify'}</span>
+                              <span>{u.status === 'verified' ? 'Verified ✓' : 'Verify'}</span>
                             </button>
 
                             <button
@@ -2796,9 +2801,7 @@ export function ProfileTab({
                             <p className="font-mono text-xs font-extrabold text-[#1A160D] truncate dark:text-[#FAF6EC]">
                               {u.email || u.id}
                             </p>
-                            {u.status === 'verified' && (
-                              <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#D4AF37]" />
-                            )}
+                            {u.status === 'verified' && <VerifiedBadge size="sm" />}
                             {u.strictBanned && (
                               <span className="rounded bg-rose-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-rose-600 dark:text-rose-300">
                                 STRICT BAN

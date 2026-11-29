@@ -36,6 +36,7 @@ import type {
   UserModerationStatus,
 } from '../types';
 import { formatRelativeTime } from '../utils/clipboard';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface AdminDiagnosticsTabProps {
   ownerEmail: string;
@@ -1475,6 +1476,7 @@ export function AdminDiagnosticsTab({
                           <span className="font-bold text-[#1A160D] dark:text-[#FAF6EC] truncate">
                             {u.fullName || u.email || u.id}
                           </span>
+                          {u.status === 'verified' && <VerifiedBadge size="sm" />}
                           <span
                             className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase ${badgeClass}`}
                           >
@@ -1512,11 +1514,17 @@ export function AdminDiagnosticsTab({
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => onModerateUser(u.id, 'verify')}
-                          className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 cursor-pointer dark:text-emerald-300"
+                          onClick={() =>
+                            onModerateUser(u.id, u.status === 'verified' ? 'restore' : 'verify')
+                          }
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold disabled:opacity-50 cursor-pointer ${
+                            u.status === 'verified'
+                              ? 'border-[#1D9BF0] bg-[#1D9BF0] text-white'
+                              : 'border-[#1D9BF0]/45 bg-[#1D9BF0]/10 text-[#1D9BF0] hover:bg-[#1D9BF0]/20'
+                          }`}
                         >
                           <UserCheck className="h-3 w-3" />
-                          <span>Verify</span>
+                          <span>{u.status === 'verified' ? 'Verified ✓' : 'Verify'}</span>
                         </button>
                         <button
                           type="button"

@@ -256,6 +256,55 @@ async function generateDirectPollinationsFallback(
   return blobToDataUrl(blob);
 }
 
+async function fetchClientPollinationsChat(
+  userMessage: string,
+  history: Array<{ role: string; text: string }>,
+  imageDataUrl?: string | null
+): Promise<string | null> {
+  try {
+    const messages: Array<{ role: string; content: unknown }> = [
+      {
+        role: 'system',
+        content:
+          'You are VeriBox AI — a warm, smart, natural conversational assistant inside the VeriBox app (temp @veribox.name.ng email, virtual numbers, Paystack wallet, free AI studio). Talk naturally on any topic like ChatGPT. Be clear, direct, and helpful without sounding robotic.',
+      },
+    ];
+    for (const h of history.slice(-6)) {
+      if (!h.text) continue;
+      messages.push({
+        role: h.role === 'assistant' ? 'assistant' : 'user',
+        content: h.text.slice(0, 700),
+      });
+    }
+    if (imageDataUrl && imageDataUrl.startsWith('data:image/')) {
+      messages.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: userMessage || 'Look closely at this image and respond naturally.' },
+          { type: 'image_url', image_url: { url: imageDataUrl } },
+        ],
+      });
+    } else {
+      messages.push({ role: 'user', content: userMessage });
+    }
+
+    const res = await fetch('https://text.pollinations.ai/openai', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'openai', messages }),
+      signal: AbortSignal.timeout(16000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const reply = data?.choices?.[0]?.message?.content?.trim();
+    return reply && reply.length > 0 ? reply : null;
+  } catch {
+    return null;
+  }
+}
+
 export function ImageGenTab({
   isOwnerAdmin = false,
   isAuthenticated = true,
@@ -315,15 +364,21 @@ export function ImageGenTab({
     assistantMsgId: string,
     imagePrompt: string,
     useStyle: string,
-    useAspect: string
+    useAspect: string,
+    sourceImageDataUrl?: string | null
   ) => {
     const updateStatus = (txt: string) => {
       updateMessage(assistantMsgId, { queueStatus: txt });
     };
 
+    const isPhotoEdit = Boolean(sourceImageDataUrl && sourceImageDataUrl.startsWith('data:image/'));
     let blockedByModeration = false;
     try {
-      updateStatus('Sending to free image studio...');
+      updateStatus(
+        isPhotoEdit
+          ? 'Editing your photo while preserving face & details...'
+          : 'Sending to free image studio...'
+      );
       const authToken = getAuthToken ? await getAuthToken() : null;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) {
@@ -337,6 +392,7 @@ export function ImageGenTab({
           prompt: imagePrompt,
           style: useStyle,
           aspectRatio: useAspect,
+          sourceImageDataUrl: isPhotoEdit ? sourceImageDataUrl : undefined,
         }),
       });
 
@@ -384,17 +440,21 @@ export function ImageGenTab({
           generatedImage: item,
           provider: item.provider,
         });
-        onShowToast('Image ready!');
+        onShowToast(isPhotoEdit ? 'Edited image ready!' : 'Image ready!');
         return;
       }
 
       if (data.status === 'pending' && data.jobId) {
         const jobId = data.jobId;
-        const maxWaitUntil = Date.now() + 90000;
+        const maxWaitUntil = Date.now() + (isPhotoEdit ? 120000 : 90000);
         updateStatus(
-          data.queuePosition && data.queuePosition > 0
-            ? `Queued (#${data.queuePosition}) · Rendering free image...`
-            : 'Rendering your image...'
+          isPhotoEdit
+            ? data.queuePosition && data.queuePosition > 0
+              ? `Queued (#${data.queuePosition}) · Editing reference photo...`
+              : 'Editing reference photo & keeping identity...'
+            : data.queuePosition && data.queuePosition > 0
+              ? `Queued (#${data.queuePosition}) · Rendering free image...`
+              : 'Rendering your image...'
         );
 
         while (Date.now() < maxWaitUntil && !abortRef.current) {
@@ -432,17 +492,20 @@ export function ImageGenTab({
               generatedImage: item,
               provider: item.provider,
             });
-            onShowToast('Image ready!');
+            onShowToast(isPhotoEdit ? 'Edited image ready!' : 'Image ready!');
             return;
           }
 
           updateStatus(
             statusData.queuePosition && statusData.queuePosition > 0
-              ? `In render queue (#${statusData.queuePosition}) · ~${Math.max(
+              ? `${isPhotoEdit ? 'Editing queue' : 'Render queue'} (#${statusData.queuePosition}) · ~${Math.max(
                   3,
                   statusData.waitTime || 10
                 )}s left`
-              : `Rendering artwork · ~${Math.max(3, statusData.waitTime || 8)}s left`
+              : `${isPhotoEdit ? 'Applying photo edit' : 'Rendering artwork'} · ~${Math.max(
+                  3,
+                  statusData.waitTime || 8
+                )}s left`
           );
         }
 
@@ -455,6 +518,19 @@ export function ImageGenTab({
       throw new Error('Unexpected response from image studio');
     } catch (serverErr) {
       if (abortRef.current || blockedByModeration) return;
+      // Do NOT fall back to text-only Pollinations when user uploaded a photo to edit,
+      // because text-only would lose the user's actual face/subject.
+      if (isPhotoEdit) {
+        updateMessage(assistantMsgId, {
+          generatingImage: false,
+          queueStatus: null,
+          error:
+            serverErr instanceof Error
+              ? serverErr.message
+              : 'Could not complete reference photo edit right now. Please try again.',
+        });
+        return;
+      }
       try {
         updateStatus('Switching to fast direct renderer...');
         const fallbackDataUrl = await generateDirectPollinationsFallback(
@@ -575,13 +651,18 @@ export function ImageGenTab({
     }
 
     try {
-      // If user explicitly toggled Image mode WITHOUT an uploaded photo, generate right away
-      if (activeMode === 'image' && !photo) {
-        await renderImageIntoMessage(assistantMsgId, text, style, aspectRatio);
+      // If user explicitly toggled Create Image mode, go straight to image generation / photo edit
+      if (activeMode === 'image') {
+        await renderImageIntoMessage(
+          assistantMsgId,
+          text || 'Enhance and refine this photo naturally',
+          style,
+          aspectRatio,
+          photo
+        );
         return;
       }
 
-      // Ask /api/ai/chat (Gemini or VeriBox AI) — handles normal chat, app Q&A, photo vision, and auto image intent!
       const authToken = getAuthToken ? await getAuthToken() : null;
       const chatHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) {
@@ -598,13 +679,15 @@ export function ImageGenTab({
           style,
           aspectRatio,
         }),
-        signal: AbortSignal.timeout(18000),
+        signal: AbortSignal.timeout(20000),
       });
 
       const data = await parseJsonResponse<{
         intent?: 'chat' | 'generate_image';
         reply?: string;
         imagePrompt?: string;
+        useReferenceImage?: boolean;
+        needsClientAiFallback?: boolean;
         provider?: string;
         code?: string;
         error?: string;
@@ -626,54 +709,79 @@ export function ImageGenTab({
         throw new Error(data.error || 'Could not reach VeriBox AI');
       }
 
-      const replyText =
-        data.reply ||
-        (data.intent === 'generate_image'
-          ? 'Creating that image for you now...'
-          : 'How else can I help you?');
-
       if (data.intent === 'generate_image') {
         const finalImgPrompt = (data.imagePrompt || text).trim();
+        const refImg = data.useReferenceImage === false ? null : photo;
         updateMessage(assistantMsgId, {
-          text: replyText,
+          text:
+            data.reply ||
+            (refImg
+              ? 'Editing your photo while keeping the subject & face...'
+              : 'Creating that image for you now...'),
           generatingImage: true,
-          queueStatus: 'Rendering free image...',
+          queueStatus: refImg ? 'Starting reference photo editor...' : 'Rendering free image...',
           provider: data.provider || 'VeriBox AI',
         });
-        await renderImageIntoMessage(assistantMsgId, finalImgPrompt, style, aspectRatio);
-      } else {
+        await renderImageIntoMessage(assistantMsgId, finalImgPrompt, style, aspectRatio, refImg);
+        return;
+      }
+
+      if (data.needsClientAiFallback) {
+        const clientReply = await fetchClientPollinationsChat(text, historySnapshot, photo);
         updateMessage(assistantMsgId, {
-          text: replyText,
+          text:
+            clientReply ||
+            data.reply ||
+            "I'm right here! Ask me anything or describe an image or photo edit you want me to make.",
           generatingImage: false,
           queueStatus: null,
-          provider: data.provider || 'VeriBox AI',
+          provider: clientReply ? 'VeriBox AI' : data.provider || 'VeriBox AI',
         });
+        return;
       }
-    } catch (err) {
-      // Check if user was asking to generate or create an image
+
+      updateMessage(assistantMsgId, {
+        text: data.reply || 'How else can I help you?',
+        generatingImage: false,
+        queueStatus: null,
+        provider: data.provider || 'VeriBox AI',
+      });
+    } catch {
       const looksLikeImg =
         activeMode === 'image' ||
-        /\b(generate|create|draw|paint|render|make|image|picture|photo|logo|avatar|art)\b/i.test(text);
+        /\b(generate|create|draw|paint|render|make|image|picture|photo|logo|avatar|art|remove|erase|face|turn)\b/i.test(
+          text
+        );
 
       if (looksLikeImg) {
         try {
           updateMessage(assistantMsgId, {
-            text: 'Creating that image for you now!',
+            text: photo ? 'Editing your photo now...' : 'Creating that image for you now!',
             generatingImage: true,
-            queueStatus: 'Rendering free image...',
+            queueStatus: photo ? 'Starting reference photo editor...' : 'Rendering free image...',
             error: undefined,
           });
-          await renderImageIntoMessage(assistantMsgId, text || 'Artistic visual render', style, aspectRatio);
+          await renderImageIntoMessage(
+            assistantMsgId,
+            text || 'Artistic visual render',
+            style,
+            aspectRatio,
+            photo
+          );
           return;
         } catch {
-          // Continue to friendly fallback below
+          // Continue to conversational fallback below
         }
       }
 
+      const directReply = await fetchClientPollinationsChat(text, historySnapshot, photo);
       updateMessage(assistantMsgId, {
-        text: "I'm right here! Feel free to ask me any question or describe an image or logo you'd like me to create.",
+        text:
+          directReply ||
+          "I'm right here! Ask me anything or upload a picture and tell me what to create or edit.",
         generatingImage: false,
         queueStatus: null,
+        provider: 'VeriBox AI',
       });
     } finally {
       setSending(false);
@@ -947,12 +1055,25 @@ export function ImageGenTab({
                         }`}
                       >
                         {msg.uploadedImageUrl && (
-                          <div className="overflow-hidden rounded-xl border border-[#D4AF37]/30 bg-black/40">
-                            <img
-                              src={msg.uploadedImageUrl}
-                              alt="Uploaded attachment"
-                              className="max-h-56 w-auto object-contain"
-                            />
+                          <div className="space-y-1.5">
+                            <div className="overflow-hidden rounded-xl border border-[#D4AF37]/30 bg-black/40">
+                              <img
+                                src={msg.uploadedImageUrl}
+                                alt="Uploaded attachment"
+                                className="max-h-56 w-auto object-contain"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setAttachedImageUrl(msg.uploadedImageUrl!);
+                                setAttachedImageName('Uploaded photo');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/30 px-2 py-0.5 text-[10px] font-bold text-[#6E6552] hover:bg-[#D4AF37]/15 cursor-pointer dark:text-[#F5D77A]"
+                            >
+                              <Wand2 className="h-3 w-3" />
+                              <span>Edit this photo</span>
+                            </button>
                           </div>
                         )}
 
@@ -986,6 +1107,17 @@ export function ImageGenTab({
                               >
                                 <Download className="h-3 w-3" />
                                 <span>Download</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAttachedImageUrl(msg.generatedImage!.imageDataUrl);
+                                  setAttachedImageName('Generated image');
+                                }}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#D4AF37]/35 px-2.5 py-1 text-[11px] font-bold text-[#4F4736] hover:bg-[#D4AF37]/10 cursor-pointer dark:text-[#F5D77A]"
+                              >
+                                <Wand2 className="h-3 w-3" />
+                                <span>Edit</span>
                               </button>
                               <button
                                 type="button"

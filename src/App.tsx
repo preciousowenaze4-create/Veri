@@ -108,6 +108,9 @@ const STORAGE_KEYS = {
   dailyGenerateQuota: 'veribox_daily_generate_quota_v1',
   globalBgCache: 'veribox_global_bg_cache_v1',
   numbersLockCache: 'veribox_numbers_lock_cache_v1',
+  moderationLockoutCache: 'veribox_moderation_lockout_v1',
+  lastAuthEmail: 'veribox_last_auth_email_v1',
+  verifiedBadgeCache: 'veribox_verified_badge_cache_v1',
 };
 
 const FREE_DAILY_EMAIL_LIMIT = 5;
@@ -164,6 +167,48 @@ function readStorage<T>(key: string, fallback: T): T {
     return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
     return fallback;
+  }
+}
+
+function readLastAuthEmail(): string | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.lastAuthEmail);
+    return raw && raw.includes('@') ? raw.trim().toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLastAuthEmail(email: string | null) {
+  try {
+    if (email && email.includes('@')) {
+      localStorage.setItem(STORAGE_KEYS.lastAuthEmail, email.trim().toLowerCase());
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.lastAuthEmail);
+    }
+  } catch {
+    // non-blocking
+  }
+}
+
+function readCachedModerationLockout(): UserModerationLockoutState | null {
+  const cached = readStorage<UserModerationLockoutState | null>(
+    STORAGE_KEYS.moderationLockoutCache,
+    null
+  );
+  if (!cached || !cached.blocked) return null;
+  return cached;
+}
+
+function writeCachedModerationLockout(lockout: UserModerationLockoutState | null) {
+  try {
+    if (lockout && lockout.blocked) {
+      localStorage.setItem(STORAGE_KEYS.moderationLockoutCache, JSON.stringify(lockout));
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.moderationLockoutCache);
+    }
+  } catch {
+    // non-blocking
   }
 }
 
@@ -267,7 +312,16 @@ export default function App() {
   const [walletScopeId, setWalletScopeId] = useState<string>(walletUserId);
   const [reservedBalance, setReservedBalance] = useState<number>(0);
   const [depositModalOpen, setDepositModalOpen] = useState<boolean>(false);
-  const [moderationLockout, setModerationLockout] = useState<UserModerationLockoutState | null>(null);
+  const [moderationLockout, setModerationLockout] = useState<UserModerationLockoutState | null>(() => {
+    const cached = readCachedAuthUser();
+    if ((cached?.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL) return null;
+    return readCachedModerationLockout();
+  });
+  const [isAccountVerified, setIsAccountVerified] = useState<boolean>(() => {
+    const map = readStorage<Record<string, boolean>>(STORAGE_KEYS.verifiedBadgeCache, {});
+    return Boolean(map[walletUserId]);
+  });
+  const moderationCheckSeqRef = useRef<number>(0);
   const [pendingAppealVerifyToken, setPendingAppealVerifyToken] = useState<string | null>(() => {
     try {
       return new URLSearchParams(window.location.search).get('appeal_verify');
@@ -1017,14 +1071,17 @@ export default function App() {
       }
     ): boolean => {
       if (status === 403 && data?.code === 'ACCOUNT_MODERATED') {
-        setModerationLockout(
-          data.moderation || {
-            blocked: true,
-            status: 'banned',
-            reason: data.error || 'Access blocked by administrator.',
-            strict: true,
-          }
-        );
+        const nextLockout: UserModerationLockoutState = data.moderation || {
+          blocked: true,
+          status: 'banned',
+          reason: data.error || 'Access blocked by administrator.',
+          strict: true,
+        };
+        if (nextLockout.email) {
+          writeLastAuthEmail(nextLockout.email);
+        }
+        setModerationLockout(nextLockout);
+        writeCachedModerationLockout(nextLockout);
         return true;
       }
       return false;
@@ -1032,34 +1089,86 @@ export default function App() {
     []
   );
 
-  const checkModerationStatus = useCallback(async () => {
-    if (isOwnerAdmin) {
-      setModerationLockout(null);
-      return;
-    }
-    try {
-      const token = await getAuthAccessToken();
-      const headers: Record<string, string> = {};
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-      const query = walletUserId ? `?userId=${encodeURIComponent(walletUserId)}` : '';
-      const res = await fetch(`/api/auth/moderation-status${query}`, {
-        cache: 'no-store',
-        headers,
-        signal: AbortSignal.timeout(7000),
-      });
-      if (!res.ok) return;
-      const data = await parseJsonResponse<UserModerationLockoutState>(res);
-      if (data.blocked) {
-        setModerationLockout(data);
-      } else {
+  const checkModerationStatus = useCallback(
+    async (explicitEmailOverride?: string) => {
+      if (isOwnerAdmin) {
+        moderationCheckSeqRef.current += 1;
         setModerationLockout(null);
+        writeCachedModerationLockout(null);
+        setIsAccountVerified(true);
+        return;
       }
-    } catch {
-      // Non-blocking
-    }
-  }, [isOwnerAdmin, getAuthAccessToken, walletUserId]);
+      const seq = ++moderationCheckSeqRef.current;
+      try {
+        const token = await getAuthAccessToken();
+        const headers: Record<string, string> = {};
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
+        const knownEmail = (
+          explicitEmailOverride ||
+          authUser?.email ||
+          moderationLockout?.email ||
+          moderationLockout?.appeal?.submittedEmail ||
+          readLastAuthEmail() ||
+          ''
+        )
+          .trim()
+          .toLowerCase();
+        if (authUser?.email) {
+          writeLastAuthEmail(authUser.email);
+        }
+
+        const params = new URLSearchParams();
+        if (walletUserId) params.set('userId', walletUserId);
+        if (knownEmail) params.set('email', knownEmail);
+
+        const res = await fetch(`/api/auth/moderation-status?${params.toString()}`, {
+          cache: 'no-store',
+          headers,
+          signal: AbortSignal.timeout(7000),
+        });
+        if (!res.ok || seq !== moderationCheckSeqRef.current) return;
+        const data = await parseJsonResponse<UserModerationLockoutState>(res);
+        if (seq !== moderationCheckSeqRef.current) return;
+
+        const nextVerified = Boolean(data.isVerified || data.status === 'verified');
+        setIsAccountVerified(nextVerified);
+        try {
+          const map = readStorage<Record<string, boolean>>(STORAGE_KEYS.verifiedBadgeCache, {});
+          map[walletUserId] = nextVerified;
+          localStorage.setItem(STORAGE_KEYS.verifiedBadgeCache, JSON.stringify(map));
+        } catch {
+          // non-blocking
+        }
+
+        if (data.blocked) {
+          const merged: UserModerationLockoutState = {
+            ...data,
+            email: data.email || knownEmail || undefined,
+          };
+          if (merged.email) {
+            writeLastAuthEmail(merged.email);
+          }
+          setModerationLockout(merged);
+          writeCachedModerationLockout(merged);
+        } else {
+          setModerationLockout(null);
+          writeCachedModerationLockout(null);
+        }
+      } catch {
+        // Keep current cached state cleanly without flickering on transient network blips
+      }
+    },
+    [
+      isOwnerAdmin,
+      getAuthAccessToken,
+      walletUserId,
+      authUser?.email,
+      moderationLockout?.email,
+      moderationLockout?.appeal?.submittedEmail,
+    ]
+  );
 
   const fetchAdminDiagnostics = useCallback(
     async (silent = false) => {
@@ -2328,6 +2437,19 @@ export default function App() {
   }, [isOwnerAdmin, activeTab, fetchAdminDiagnostics]);
 
   const handleSignOut = useCallback(async () => {
+    const wasStrictlyLocked = Boolean(
+      moderationLockout?.blocked && moderationLockout.status !== 'restricted'
+    );
+    const lockedEmail = (
+      moderationLockout?.email ||
+      moderationLockout?.appeal?.submittedEmail ||
+      authUser?.email ||
+      readLastAuthEmail() ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+
     const client = getActiveSupabaseClient() || (await ensureSupabaseClient());
     if (client) {
       await client.auth.signOut().catch(() => undefined);
@@ -2345,7 +2467,14 @@ export default function App() {
     writeCachedAuthUser(null);
     setWalletBalance(0);
     setReservedBalance(0);
-    setModerationLockout(null);
+    setIsAccountVerified(false);
+    if (wasStrictlyLocked && lockedEmail) {
+      writeLastAuthEmail(lockedEmail);
+    } else {
+      writeLastAuthEmail(null);
+      setModerationLockout(null);
+      writeCachedModerationLockout(null);
+    }
     setUserTransfers([]);
     setUserTransfersError(null);
     setAdminDiagnostics(null);
@@ -2363,8 +2492,8 @@ export default function App() {
     setAuthModalOpen(false);
     setAuthActionReason(null);
     showToast('Signed out');
-    void checkModerationStatus();
-  }, [showToast, checkModerationStatus]);
+    void checkModerationStatus(wasStrictlyLocked ? lockedEmail : undefined);
+  }, [showToast, checkModerationStatus, moderationLockout, authUser?.email]);
 
   // Hydrate Supabase Auth session and listen for Google OAuth / Email Sign-In events
   useEffect(() => {
@@ -2375,6 +2504,10 @@ export default function App() {
     const oauthError = params.get('error_description') || params.get('error');
     if (oauthError) {
       showToast(oauthError);
+      if (/ban|suspend|disable|restrict/i.test(oauthError)) {
+        const remembered = readLastAuthEmail();
+        void checkModerationStatus(remembered || undefined);
+      }
       const clean = new URL(window.location.href);
       clean.searchParams.delete('error');
       clean.searchParams.delete('error_description');
@@ -2397,6 +2530,9 @@ export default function App() {
         if (active && data.session?.user) {
           setAuthUser(data.session.user);
           writeCachedAuthUser(data.session.user);
+          if (data.session.user.email) {
+            writeLastAuthEmail(data.session.user.email);
+          }
         } else if (active && !error && !data.session) {
           setAuthUser(null);
           writeCachedAuthUser(null);
@@ -2421,6 +2557,10 @@ export default function App() {
         if (nextUser && (event === 'SIGNED_IN' || event === 'USER_UPDATED')) {
           setAuthModalOpen(false);
           setAuthActionReason(null);
+          if (nextUser.email) {
+            writeLastAuthEmail(nextUser.email);
+          }
+          void checkModerationStatus(nextUser.email || undefined);
 
           const url = new URL(window.location.href);
           if (url.searchParams.has('code') || url.hash.includes('access_token')) {
@@ -4385,6 +4525,15 @@ export default function App() {
           setAuthModalOpen(false);
           setAuthActionReason(null);
         }}
+        onModerationBlocked={(lockout) => {
+          if (lockout.email) {
+            writeLastAuthEmail(lockout.email);
+          }
+          setModerationLockout(lockout);
+          writeCachedModerationLockout(lockout);
+          setAuthModalOpen(false);
+          setAuthActionReason(null);
+        }}
         onAuthSuccess={(user, msg) => {
           handledManualAuthRef.current = true;
           window.setTimeout(() => {
@@ -4392,9 +4541,13 @@ export default function App() {
           }, 1500);
           setAuthUser(user);
           writeCachedAuthUser(user);
+          if (user.email) {
+            writeLastAuthEmail(user.email);
+          }
           setAuthModalOpen(false);
           setAuthActionReason(null);
           showToast(msg);
+          void checkModerationStatus(user.email || undefined);
           const pending = pendingAuthActionRef.current;
           pendingAuthActionRef.current = null;
           if (pending) {
@@ -4635,20 +4788,27 @@ export default function App() {
         <BanLockoutModal
           lockout={moderationLockout}
           isAuthenticated={isAuthenticated}
-          defaultEmail={authUser?.email ?? null}
+          defaultEmail={authUser?.email ?? readLastAuthEmail()}
           onAppealUpdated={(updatedAppeal, unlocked) => {
             if (unlocked) {
               setModerationLockout(null);
+              writeCachedModerationLockout(null);
               showToast('Your account has been verified and restored!');
               void checkModerationStatus();
               return;
             }
-            setModerationLockout((prev) =>
-              prev ? { ...prev, appeal: updatedAppeal } : prev
-            );
+            setModerationLockout((prev) => {
+              if (!prev) return prev;
+              const next = { ...prev, appeal: updatedAppeal };
+              writeCachedModerationLockout(next);
+              return next;
+            });
           }}
-          onRefreshStatus={checkModerationStatus}
+          onRefreshStatus={() => checkModerationStatus()}
           onSignOut={handleSignOut}
+          onSwitchAccount={() =>
+            openAuthModal('Sign in with another active VeriBox account')
+          }
         />
       ) : (
         <>
@@ -4901,6 +5061,7 @@ export default function App() {
         {activeTab === 'profile' && (
           <ProfileTab
             isAuthenticated={isAuthenticated}
+            isAccountVerified={isAccountVerified}
             isOwnerAdmin={isOwnerAdmin}
             ownerEmail={authUser?.email || OWNER_ADMIN_EMAIL}
             emailDomain={emailDomain}

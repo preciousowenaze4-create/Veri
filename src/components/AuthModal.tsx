@@ -13,13 +13,18 @@ import {
   User as UserIcon,
   X,
 } from 'lucide-react';
+import type { UserModerationLockoutState } from '../types';
+import { parseJsonResponse } from '../utils/apiFetch';
 import { ensureSupabaseClient } from '../utils/supabase';
+
+const LAST_AUTH_EMAIL_KEY = 'veribox_last_auth_email_v1';
 
 interface AuthModalProps {
   open: boolean;
   actionReason?: string | null;
   onClose: () => void;
   onAuthSuccess: (user: SupabaseUser, message: string) => void;
+  onModerationBlocked?: (lockout: UserModerationLockoutState) => void;
 }
 
 type AuthTabMode = 'signin' | 'signup';
@@ -29,6 +34,7 @@ export function AuthModal({
   actionReason,
   onClose,
   onAuthSuccess,
+  onModerationBlocked,
 }: AuthModalProps) {
   const [mode, setMode] = useState<AuthTabMode>('signin');
   const [fullName, setFullName] = useState('');
@@ -60,6 +66,14 @@ export function AuthModal({
     setNotice(null);
     setGoogleLoading(true);
     try {
+      const typedEmail = email.trim().toLowerCase();
+      if (typedEmail && typedEmail.includes('@')) {
+        try {
+          localStorage.setItem(LAST_AUTH_EMAIL_KEY, typedEmail);
+        } catch {
+          // non-blocking
+        }
+      }
       const client = await ensureSupabaseClient();
       if (!client) {
         throw new Error(
@@ -111,11 +125,38 @@ export function AuthModal({
       }
 
       if (mode === 'signin') {
+        const cleanEmailLower = trimmedEmail.toLowerCase();
+        try {
+          localStorage.setItem(LAST_AUTH_EMAIL_KEY, cleanEmailLower);
+        } catch {
+          // non-blocking
+        }
+
         const { data, error: signInErr } = await client.auth.signInWithPassword({
           email: trimmedEmail,
           password,
         });
         if (signInErr) {
+          // If this account is banned/suspended (Supabase rejects with "User is banned"), fetch live lockout + appeal countdown state
+          try {
+            const modRes = await fetch(
+              `/api/auth/moderation-status?email=${encodeURIComponent(cleanEmailLower)}`,
+              { cache: 'no-store', signal: AbortSignal.timeout(6500) }
+            );
+            if (modRes.ok) {
+              const modData = await parseJsonResponse<UserModerationLockoutState>(modRes);
+              if (modData?.blocked && modData.status !== 'restricted') {
+                onModerationBlocked?.({
+                  ...modData,
+                  email: modData.email || cleanEmailLower,
+                });
+                onClose();
+                return;
+              }
+            }
+          } catch {
+            // Fall back to regular error reporting
+          }
           throw new Error(signInErr.message);
         }
         if (data.user) {

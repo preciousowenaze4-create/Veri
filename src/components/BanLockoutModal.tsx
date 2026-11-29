@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -22,6 +22,7 @@ interface BanLockoutModalProps {
   onAppealUpdated: (appeal: BanAppealRecord | null, unlocked?: boolean) => void;
   onRefreshStatus: () => Promise<void>;
   onSignOut: () => Promise<void>;
+  onSwitchAccount?: () => void;
 }
 
 function formatDateLabel(iso: string | null | undefined): string | null {
@@ -56,6 +57,7 @@ export function BanLockoutModal({
   onAppealUpdated,
   onRefreshStatus,
   onSignOut,
+  onSwitchAccount,
 }: BanLockoutModalProps) {
   const script = lockout.banScript;
   const appeal = lockout.appeal;
@@ -74,24 +76,32 @@ export function BanLockoutModal({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const autoEvaluatedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (appeal && appeal.status !== 'none') {
       setShowAppealForm(true);
     }
-    if (!appealEmail && (appeal?.submittedEmail || lockout.email || defaultEmail)) {
-      setAppealEmail(appeal?.submittedEmail || lockout.email || defaultEmail || '');
+    const known = appeal?.submittedEmail || lockout.email || defaultEmail || '';
+    if (!appealEmail && known) {
+      setAppealEmail(known);
     }
   }, [appeal, lockout.email, defaultEmail, appealEmail]);
 
-  // Live 1-second timer tick during countdown
+  // Live 1-second timer tick + instant focus/visibility resync during countdown
   useEffect(() => {
     if (appeal?.status !== 'email_confirmed_waiting') return;
-    const id = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [appeal?.status]);
+    setNowMs(Date.now());
+    const syncClock = () => setNowMs(Date.now());
+    const id = window.setInterval(syncClock, 1000);
+    window.addEventListener('focus', syncClock);
+    document.addEventListener('visibilitychange', syncClock);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', syncClock);
+      document.removeEventListener('visibilitychange', syncClock);
+    };
+  }, [appeal?.status, appeal?.reviewEligibleAt]);
 
   const msRemaining = useMemo(() => {
     if (!appeal?.reviewEligibleAt) return 0;
@@ -160,7 +170,7 @@ export function BanLockoutModal({
     }
   };
 
-  const handleRunAiFinalVerify = async () => {
+  const handleRunAiFinalVerify = useCallback(async () => {
     setEvaluating(true);
     setError(null);
     try {
@@ -193,7 +203,20 @@ export function BanLockoutModal({
     } finally {
       setEvaluating(false);
     }
-  };
+  }, [appeal?.userId, appeal?.submittedEmail, lockout.userId, lockout.email, onAppealUpdated]);
+
+  useEffect(() => {
+    if (!countdownReady || !appeal || evaluating) return;
+    const key = `${appeal.userId || appeal.submittedEmail}:${appeal.reviewEligibleAt || ''}`;
+    if (autoEvaluatedKeyRef.current === key) return;
+    autoEvaluatedKeyRef.current = key;
+    void handleRunAiFinalVerify();
+  }, [
+    countdownReady,
+    appeal,
+    evaluating,
+    handleRunAiFinalVerify,
+  ]);
 
   const loginDayText =
     script?.lastLoginDayChecked || formatDateLabel(lockout.lastSignInAt) || 'Not recorded';
@@ -489,7 +512,7 @@ export function BanLockoutModal({
               </button>
             </div>
 
-            {isAuthenticated && (
+            {isAuthenticated ? (
               <button
                 type="button"
                 onClick={() => void onSignOut()}
@@ -498,6 +521,16 @@ export function BanLockoutModal({
                 <LogOut className="h-3.5 w-3.5" />
                 <span>Sign Out</span>
               </button>
+            ) : (
+              onSwitchAccount && (
+                <button
+                  type="button"
+                  onClick={onSwitchAccount}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#D4AF37]/30 px-3.5 py-2 text-xs font-bold text-[#6E6552] hover:bg-[#D4AF37]/10 whitespace-nowrap shrink-0 cursor-pointer dark:text-[#D5CCB8]"
+                >
+                  <span>Use Another Account</span>
+                </button>
+              )
             )}
           </div>
         </div>

@@ -4834,7 +4834,7 @@ export default function App() {
             </div>
           )}
 
-      <main className={isBackgroundHidden ? 'hidden' : 'app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-7xl px-3 pb-6 pt-3 sm:px-6 sm:pt-5'}>
+      <main className={isBackgroundHidden ? 'hidden' : 'app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-7xl px-3 pb-24 pt-3 sm:px-6 sm:pt-5'}>
         {activeTab === 'home' && (
           <HomeEmailTab
             emailDomain={emailDomain}

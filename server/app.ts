@@ -10634,6 +10634,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       sizeBytes: bodyBuf.length,
       uploadedAt: nowIso,
     };
+    globalBackgroundConfig.enabled = true;
     globalBackgroundConfig.updatedAt = nowIso;
 
     await persistGlobalBgConfig(sb, verified.email);

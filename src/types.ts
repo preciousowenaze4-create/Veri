@@ -523,3 +523,29 @@ export interface AdminInboundTestResult {
   } | null;
   dnsCheck?: AdminDnsCheck;
 }
+
+export interface GlobalBackgroundSlot {
+  slot: 0 | 1 | 2;
+  id: string;
+  url: string;
+  remoteUrl?: string | null;
+  type: 'video' | 'image';
+  mimeType: string;
+  name: string;
+  sizeBytes?: number;
+  uploadedAt: string;
+}
+
+export interface GlobalBackgroundConfig {
+  enabled: boolean;
+  intervalMinutes: number;
+  startedAt: number;
+  updatedAt: string;
+  serverNow?: number;
+  slots: [
+    GlobalBackgroundSlot | null,
+    GlobalBackgroundSlot | null,
+    GlobalBackgroundSlot | null
+  ];
+}
+

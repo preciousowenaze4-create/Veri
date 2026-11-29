@@ -12,6 +12,11 @@ import {
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
 import { BanLockoutModal } from './components/BanLockoutModal';
+import {
+  BackgroundLayer,
+  type BackgroundSourcePreference,
+  type ResolvedActiveBackground,
+} from './components/BackgroundLayer';
 import { BottomNav } from './components/BottomNav';
 import { CornerDrawer } from './components/CornerDrawer';
 import { CreateEmailTab } from './components/CreateEmailTab';
@@ -48,6 +53,7 @@ import type {
   CopiedOtpRecord,
   EmailMessageDetail,
   EmailMessageSummary,
+  GlobalBackgroundConfig,
   LowestNumberDeal,
   NumberCountryOption,
   NumberProviderId,
@@ -308,8 +314,24 @@ export default function App() {
   const [customBackground, setCustomBackground] = useState<CustomBackgroundState | null>(() =>
     readSyncLegacyCustomBackground()
   );
+  const [globalBgConfig, setGlobalBgConfig] = useState<GlobalBackgroundConfig | null>(null);
+  const [globalBgServerOffsetMs, setGlobalBgServerOffsetMs] = useState<number>(0);
+  const [bgSourcePreference, setBgSourcePreference] = useState<BackgroundSourcePreference>(() => {
+    const saved = readStorage<string | null>('veribox_bg_source_pref_v1', null);
+    if (saved === 'personal' || saved === 'owner' || saved === 'auto') return saved;
+    return 'auto';
+  });
+  const [resolvedActiveBg, setResolvedActiveBg] = useState<ResolvedActiveBackground | null>(null);
   const activeBgObjectUrlRef = useRef<string | null>(null);
-  const bgVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const handleChangeBgSourcePreference = useCallback((pref: BackgroundSourcePreference) => {
+    setBgSourcePreference(pref);
+    try {
+      localStorage.setItem('veribox_bg_source_pref_v1', JSON.stringify(pref));
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const handleSaveCustomBackground = useCallback((nextBg: CustomBackgroundState | null) => {
     const previousUrl = activeBgObjectUrlRef.current;
@@ -357,24 +379,89 @@ export default function App() {
     };
   }, [handleSaveCustomBackground]);
 
+  const applyGlobalBgPayload = useCallback((data: GlobalBackgroundConfig | null) => {
+    if (!data || !Array.isArray(data.slots)) return;
+    if (typeof data.serverNow === 'number' && Number.isFinite(data.serverNow)) {
+      setGlobalBgServerOffsetMs(data.serverNow - Date.now());
+    }
+    setGlobalBgConfig(data);
+  }, []);
+
+  // Real-time SSE + hydration for Owner's Global 3-Video/Picture Background Broadcast
   useEffect(() => {
-    if (customBackground?.type !== 'video') return;
-    const ensurePlaying = () => {
-      const el = bgVideoRef.current;
-      if (el && el.paused) {
-        void el.play().catch(() => {});
+    let active = true;
+    let source: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+
+    const fetchLatestGlobalBg = async () => {
+      try {
+        const res = await fetch('/api/background/global', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await parseJsonResponse<GlobalBackgroundConfig>(res);
+        if (active) {
+          applyGlobalBgPayload(data);
+        }
+      } catch {
+        // non-blocking
       }
     };
-    ensurePlaying();
-    window.addEventListener('focus', ensurePlaying);
-    window.addEventListener('pageshow', ensurePlaying);
-    document.addEventListener('visibilitychange', ensurePlaying);
-    return () => {
-      window.removeEventListener('focus', ensurePlaying);
-      window.removeEventListener('pageshow', ensurePlaying);
-      document.removeEventListener('visibilitychange', ensurePlaying);
+
+    const connectStream = () => {
+      if (!active) return;
+      try {
+        source?.close();
+      } catch {
+        // ignore
+      }
+      source = new EventSource('/api/background/stream');
+      source.addEventListener('background', (evt: MessageEvent) => {
+        if (!active) return;
+        try {
+          const parsed = JSON.parse(evt.data) as GlobalBackgroundConfig;
+          applyGlobalBgPayload(parsed);
+        } catch {
+          // ignore malformed keepalive
+        }
+      });
+      source.onerror = () => {
+        if (!active) return;
+        try {
+          source?.close();
+        } catch {
+          // ignore
+        }
+        source = null;
+        if (reconnectTimer === null) {
+          reconnectTimer = window.setTimeout(() => {
+            reconnectTimer = null;
+            connectStream();
+          }, 4000);
+        }
+      };
     };
-  }, [customBackground]);
+
+    void fetchLatestGlobalBg();
+    connectStream();
+
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'hidden') return;
+      void fetchLatestGlobalBg();
+    };
+    window.addEventListener('online', handleResumeSync);
+    window.addEventListener('focus', handleResumeSync);
+
+    return () => {
+      active = false;
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      try {
+        source?.close();
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('online', handleResumeSync);
+      window.removeEventListener('focus', handleResumeSync);
+    };
+  }, [applyGlobalBgPayload]);
 
   // Private Numbers Flow state (Setup -> Active Receiver -> History)
   const [services, setServices] = useState<NumberServiceOption[]>(DEFAULT_SERVICES);
@@ -1759,6 +1846,131 @@ export default function App() {
       }
     },
     [isOwnerAdmin, getAuthAccessToken, showToast]
+  );
+
+  const handleUploadGlobalBgSlot = useCallback(
+    async (slot: 0 | 1 | 2, file: File): Promise<{ ok: boolean; error?: string }> => {
+      if (!isOwnerAdmin) return { ok: false, error: 'Owner access required' };
+      try {
+        const token = await getAuthAccessToken();
+        if (!token) return { ok: false, error: 'Missing active Supabase session token.' };
+        const res = await fetch('/api/admin/global-background/upload', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'x-slot-index': String(slot),
+            'x-file-name': encodeURIComponent(file.name || `slot-${slot + 1}`),
+            'x-media-type': file.type.startsWith('image/') ? 'image' : 'video',
+            'Content-Type': file.type || 'application/octet-stream',
+          },
+          body: file,
+          signal: AbortSignal.timeout(120000),
+        });
+        const data = await parseJsonResponse<{
+          ok?: boolean;
+          config?: GlobalBackgroundConfig;
+          error?: string;
+        }>(res);
+        if (!res.ok || !data.ok) {
+          return { ok: false, error: data.error || `Upload failed (HTTP ${res.status})` };
+        }
+        if (data.config) {
+          applyGlobalBgPayload(data.config);
+        }
+        showToast(`Saved Global Slot ${slot + 1} for all users!`);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to upload global background file',
+        };
+      }
+    },
+    [isOwnerAdmin, getAuthAccessToken, applyGlobalBgPayload, showToast]
+  );
+
+  const handleSaveGlobalBgConfig = useCallback(
+    async (payload: {
+      enabled?: boolean;
+      intervalMinutes?: number;
+      resetRelay?: boolean;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!isOwnerAdmin) return { ok: false, error: 'Owner access required' };
+      try {
+        const token = await getAuthAccessToken();
+        if (!token) return { ok: false, error: 'Missing active Supabase session token.' };
+        const res = await fetch('/api/admin/global-background/config', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(15000),
+        });
+        const data = await parseJsonResponse<{
+          ok?: boolean;
+          config?: GlobalBackgroundConfig;
+          error?: string;
+        }>(res);
+        if (!res.ok || !data.ok) {
+          return { ok: false, error: data.error || `Save failed (HTTP ${res.status})` };
+        }
+        if (data.config) {
+          applyGlobalBgPayload(data.config);
+        }
+        if (typeof payload.enabled === 'boolean') {
+          showToast(
+            payload.enabled
+              ? 'Global 3-video broadcast turned ON for everyone!'
+              : 'Global broadcast turned OFF — personal backgrounds restored'
+          );
+        } else {
+          showToast('Global background relay synced live!');
+        }
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to update broadcast settings',
+        };
+      }
+    },
+    [isOwnerAdmin, getAuthAccessToken, applyGlobalBgPayload, showToast]
+  );
+
+  const handleDeleteGlobalBgSlot = useCallback(
+    async (slot: 0 | 1 | 2): Promise<{ ok: boolean; error?: string }> => {
+      if (!isOwnerAdmin) return { ok: false, error: 'Owner access required' };
+      try {
+        const token = await getAuthAccessToken();
+        if (!token) return { ok: false, error: 'Missing active Supabase session token.' };
+        const res = await fetch(`/api/admin/global-background/slot/${slot}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(15000),
+        });
+        const data = await parseJsonResponse<{
+          ok?: boolean;
+          config?: GlobalBackgroundConfig;
+          error?: string;
+        }>(res);
+        if (!res.ok || !data.ok) {
+          return { ok: false, error: data.error || `Delete failed (HTTP ${res.status})` };
+        }
+        if (data.config) {
+          applyGlobalBgPayload(data.config);
+        }
+        showToast(`Cleared Global Slot ${slot + 1}`);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to clear slot',
+        };
+      }
+    },
+    [isOwnerAdmin, getAuthAccessToken, applyGlobalBgPayload, showToast]
   );
 
   // Preload owner admin data quietly on sign-in (without leaving Home), and clear/lock on non-owner
@@ -3689,50 +3901,32 @@ export default function App() {
   }, [autoRefresh, activeTab, activeEmail, refreshEmailInbox]);
 
   const unreadEmailCount = emailMessages.filter((m) => !m.seen).length;
+  const ownerBroadcastHasMedia = Boolean(
+    globalBgConfig?.enabled &&
+      globalBgConfig.slots.some(Boolean) &&
+      bgSourcePreference !== 'personal'
+  );
+  const isCustomBgActive = Boolean(
+    resolvedActiveBg || customBackground || ownerBroadcastHasMedia
+  );
 
   return (
     <div
-      data-custom-bg={Boolean(customBackground)}
+      data-custom-bg={isCustomBgActive}
       className={`relative min-h-dvh w-full flex flex-col overflow-x-clip ${
-        customBackground
+        isCustomBgActive
           ? 'bg-transparent text-[#FAF6EC]'
           : 'bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC]'
       }`}
     >
-      {/* Full-Screen Custom Background Video or Picture */}
-      {customBackground && (
-        <div
-          data-keep-solid="true"
-          className="fixed inset-0 z-0 pointer-events-none overflow-hidden"
-        >
-          {customBackground.type === 'video' ? (
-            <video
-              key={customBackground.url}
-              ref={bgVideoRef}
-              src={customBackground.url}
-              autoPlay
-              loop
-              muted
-              playsInline
-              preload="auto"
-              onCanPlay={() => {
-                const el = bgVideoRef.current;
-                if (el && el.paused) {
-                  void el.play().catch(() => {});
-                }
-              }}
-              className="absolute inset-0 h-full w-full object-cover"
-            />
-          ) : (
-            <img
-              key={customBackground.url}
-              src={customBackground.url}
-              alt="Custom Background"
-              className="absolute inset-0 h-full w-full object-cover"
-            />
-          )}
-        </div>
-      )}
+      {/* Full-Screen Zero-Blink Background Layer (Owner 20-Min Relay or Personal Media) */}
+      <BackgroundLayer
+        globalConfig={globalBgConfig}
+        serverTimeOffsetMs={globalBgServerOffsetMs}
+        personalBackground={customBackground}
+        preference={bgSourcePreference}
+        onResolvedBackgroundChange={setResolvedActiveBg}
+      />
 
       <div className="relative z-10 flex flex-col flex-1 w-full">
         <TopBar
@@ -4435,6 +4629,13 @@ export default function App() {
             onPublishAppRelease={isOwnerAdmin ? handlePublishAppRelease : undefined}
             customBackground={customBackground}
             onSaveCustomBackground={handleSaveCustomBackground}
+            globalBgConfig={globalBgConfig}
+            globalBgServerOffsetMs={globalBgServerOffsetMs}
+            bgSourcePreference={bgSourcePreference}
+            onChangeBgSourcePreference={handleChangeBgSourcePreference}
+            onUploadGlobalBgSlot={isOwnerAdmin ? handleUploadGlobalBgSlot : undefined}
+            onSaveGlobalBgConfig={isOwnerAdmin ? handleSaveGlobalBgConfig : undefined}
+            onDeleteGlobalBgSlot={isOwnerAdmin ? handleDeleteGlobalBgSlot : undefined}
             onShowToast={showToast}
           />
         )}

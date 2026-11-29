@@ -2299,6 +2299,9 @@ export function createApiApp() {
   // Capture exact untouched raw body bytes for Resend (Svix) webhook signature verification
   app.use('/api/email/inbound', express.raw({ limit: '5mb', type: '*/*' }));
 
+  // Capture raw binary media uploads for Owner Global Background 3-video broadcast
+  app.use('/api/admin/global-background/upload', express.raw({ limit: '100mb', type: '*/*' }));
+
   app.use(
     express.json({
       limit: '5mb',
@@ -3122,6 +3125,181 @@ export function createApiApp() {
     notes: 'Fresh improvements and updates are live. Tap to enter the upgraded app.',
     releasedAt: null,
   };
+
+  interface ServerGlobalBackgroundSlot {
+    slot: 0 | 1 | 2;
+    id: string;
+    url: string;
+    remoteUrl?: string | null;
+    storagePath?: string | null;
+    localFileName?: string | null;
+    type: 'video' | 'image';
+    mimeType: string;
+    name: string;
+    sizeBytes?: number;
+    uploadedAt: string;
+  }
+
+  interface ServerGlobalBackgroundConfig {
+    enabled: boolean;
+    intervalMinutes: number;
+    startedAt: number;
+    updatedAt: string;
+    slots: [
+      ServerGlobalBackgroundSlot | null,
+      ServerGlobalBackgroundSlot | null,
+      ServerGlobalBackgroundSlot | null
+    ];
+  }
+
+  const GLOBAL_MEDIA_BUCKET = 'veribox-global-media';
+  const globalBgEmitter = new EventEmitter();
+  globalBgEmitter.setMaxListeners(1000);
+
+  function getMediaStorageDir(): string {
+    const preferred = path.resolve(process.cwd(), '.veribox-media');
+    try {
+      fs.mkdirSync(preferred, { recursive: true });
+      return preferred;
+    } catch {
+      const fallback = '/tmp/veribox-media';
+      try {
+        fs.mkdirSync(fallback, { recursive: true });
+      } catch {
+        // ignore
+      }
+      return fallback;
+    }
+  }
+
+  function sanitizeGlobalBgSlot(
+    slot: ServerGlobalBackgroundSlot | null | undefined
+  ): Omit<ServerGlobalBackgroundSlot, 'storagePath' | 'localFileName'> | null {
+    if (!slot || !slot.id || !slot.url) return null;
+    return {
+      slot: slot.slot,
+      id: slot.id,
+      url: slot.url,
+      remoteUrl: slot.remoteUrl || null,
+      type: slot.type === 'image' ? 'image' : 'video',
+      mimeType: slot.mimeType || (slot.type === 'image' ? 'image/png' : 'video/mp4'),
+      name: slot.name || `Slot ${slot.slot + 1}`,
+      sizeBytes: slot.sizeBytes,
+      uploadedAt: slot.uploadedAt,
+    };
+  }
+
+  function getPublicGlobalBgConfig() {
+    return {
+      enabled: Boolean(globalBackgroundConfig.enabled),
+      intervalMinutes:
+        Number.isFinite(globalBackgroundConfig.intervalMinutes) &&
+        globalBackgroundConfig.intervalMinutes >= 1
+          ? globalBackgroundConfig.intervalMinutes
+          : 20,
+      startedAt: globalBackgroundConfig.startedAt || Date.now(),
+      updatedAt: globalBackgroundConfig.updatedAt,
+      serverNow: Date.now(),
+      slots: [
+        sanitizeGlobalBgSlot(globalBackgroundConfig.slots[0]),
+        sanitizeGlobalBgSlot(globalBackgroundConfig.slots[1]),
+        sanitizeGlobalBgSlot(globalBackgroundConfig.slots[2]),
+      ] as [
+        Omit<ServerGlobalBackgroundSlot, 'storagePath' | 'localFileName'> | null,
+        Omit<ServerGlobalBackgroundSlot, 'storagePath' | 'localFileName'> | null,
+        Omit<ServerGlobalBackgroundSlot, 'storagePath' | 'localFileName'> | null
+      ],
+    };
+  }
+
+  function loadInitialGlobalBgConfig(): ServerGlobalBackgroundConfig {
+    const empty: ServerGlobalBackgroundConfig = {
+      enabled: false,
+      intervalMinutes: 20,
+      startedAt: Date.now(),
+      updatedAt: new Date(0).toISOString(),
+      slots: [null, null, null],
+    };
+    try {
+      const cfgPath = path.join(getMediaStorageDir(), 'global-bg-config.json');
+      if (!fs.existsSync(cfgPath)) return empty;
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Partial<ServerGlobalBackgroundConfig>;
+      const slots: [
+        ServerGlobalBackgroundSlot | null,
+        ServerGlobalBackgroundSlot | null,
+        ServerGlobalBackgroundSlot | null
+      ] = [null, null, null];
+      if (Array.isArray(parsed.slots)) {
+        for (let i = 0; i < 3; i += 1) {
+          const item = parsed.slots[i];
+          if (item && typeof item === 'object' && item.id && item.url) {
+            slots[i] = {
+              slot: i as 0 | 1 | 2,
+              id: String(item.id),
+              url: String(item.url),
+              remoteUrl: item.remoteUrl ? String(item.remoteUrl) : null,
+              storagePath: item.storagePath ? String(item.storagePath) : null,
+              localFileName: item.localFileName ? String(item.localFileName) : null,
+              type: item.type === 'image' ? 'image' : 'video',
+              mimeType: String(item.mimeType || 'video/mp4'),
+              name: String(item.name || `Slot ${i + 1}`),
+              sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : undefined,
+              uploadedAt: String(item.uploadedAt || new Date().toISOString()),
+            };
+          }
+        }
+      }
+      return {
+        enabled: Boolean(parsed.enabled),
+        intervalMinutes:
+          typeof parsed.intervalMinutes === 'number' && parsed.intervalMinutes >= 1
+            ? Math.min(1440, Math.round(parsed.intervalMinutes))
+            : 20,
+        startedAt:
+          typeof parsed.startedAt === 'number' && parsed.startedAt > 0
+            ? parsed.startedAt
+            : Date.now(),
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+        slots,
+      };
+    } catch {
+      return empty;
+    }
+  }
+
+  let globalBackgroundConfig: ServerGlobalBackgroundConfig = loadInitialGlobalBgConfig();
+
+  async function persistGlobalBgConfig(
+    sb: SupabaseClient | null,
+    updatedBy?: string | null
+  ): Promise<void> {
+    try {
+      const cfgPath = path.join(getMediaStorageDir(), 'global-bg-config.json');
+      fs.writeFileSync(cfgPath, JSON.stringify(globalBackgroundConfig, null, 2), 'utf8');
+    } catch {
+      // non-blocking
+    }
+
+    if (sb) {
+      try {
+        await sb.from('user_moderation').upsert(
+          {
+            user_id: 'global_bg:config',
+            email: null,
+            status: 'meta',
+            reason: JSON.stringify(globalBackgroundConfig),
+            updated_by: updatedBy || OWNER_ADMIN_EMAIL,
+            updated_at: globalBackgroundConfig.updatedAt,
+          },
+          { onConflict: 'user_id' }
+        );
+      } catch {
+        // non-blocking
+      }
+    }
+
+    globalBgEmitter.emit('update', getPublicGlobalBgConfig());
+  }
   interface PushSubscriptionRecord {
     id: string;
     endpoint: string;
@@ -3734,6 +3912,62 @@ export function createApiApp() {
                   cfg.notes || 'Fresh improvements and updates are live. Tap to enter the upgraded app.'
                 ),
                 releasedAt: cfg.releasedAt ? String(cfg.releasedAt) : null,
+              };
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+
+        if (uid === 'global_bg:config' && reason) {
+          try {
+            const parsed = JSON.parse(reason) as Partial<ServerGlobalBackgroundConfig>;
+            const dbUpdatedMs = parsed.updatedAt ? Date.parse(parsed.updatedAt) : 0;
+            const localUpdatedMs = globalBackgroundConfig.updatedAt
+              ? Date.parse(globalBackgroundConfig.updatedAt)
+              : 0;
+            if (dbUpdatedMs >= localUpdatedMs) {
+              const slots: [
+                ServerGlobalBackgroundSlot | null,
+                ServerGlobalBackgroundSlot | null,
+                ServerGlobalBackgroundSlot | null
+              ] = [null, null, null];
+              if (Array.isArray(parsed.slots)) {
+                for (let i = 0; i < 3; i += 1) {
+                  const item = parsed.slots[i];
+                  if (item && typeof item === 'object' && item.id && item.url) {
+                    slots[i] = {
+                      slot: i as 0 | 1 | 2,
+                      id: String(item.id),
+                      url: String(item.url),
+                      remoteUrl: item.remoteUrl ? String(item.remoteUrl) : null,
+                      storagePath: item.storagePath ? String(item.storagePath) : null,
+                      localFileName: item.localFileName ? String(item.localFileName) : null,
+                      type: item.type === 'image' ? 'image' : 'video',
+                      mimeType: String(item.mimeType || 'video/mp4'),
+                      name: String(item.name || `Slot ${i + 1}`),
+                      sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : undefined,
+                      uploadedAt: String(item.uploadedAt || new Date().toISOString()),
+                    };
+                  }
+                }
+              }
+              globalBackgroundConfig = {
+                enabled: Boolean(parsed.enabled),
+                intervalMinutes:
+                  typeof parsed.intervalMinutes === 'number' && parsed.intervalMinutes >= 1
+                    ? Math.min(1440, Math.round(parsed.intervalMinutes))
+                    : 20,
+                startedAt:
+                  typeof parsed.startedAt === 'number' && parsed.startedAt > 0
+                    ? parsed.startedAt
+                    : Date.now(),
+                updatedAt:
+                  typeof parsed.updatedAt === 'string'
+                    ? parsed.updatedAt
+                    : new Date().toISOString(),
+                slots,
               };
             }
           } catch {
@@ -9262,6 +9496,305 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       ok: true,
       ...appReleaseConfig,
       pushSent: pushStats.sent,
+    });
+  });
+
+  // Public: Read Owner's Global 3-Slot Background Broadcast Config
+  app.get('/api/background/global', async (_req, res) => {
+    await hydrateModerationFromDb(false);
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.json(getPublicGlobalBgConfig());
+  });
+
+  // Public Real-Time SSE Stream: Instant updates to every connected user when owner edits/toggles 3 videos
+  app.get('/api/background/stream', async (req, res) => {
+    await hydrateModerationFromDb(false);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const sendEvent = (payload: unknown) => {
+      try {
+        res.write(`event: background\ndata: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        // ignore broken pipe
+      }
+    };
+
+    sendEvent(getPublicGlobalBgConfig());
+
+    const onUpdate = (cfg: unknown) => {
+      sendEvent(cfg);
+    };
+    globalBgEmitter.on('update', onUpdate);
+
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(': keepalive\n\n');
+      } catch {
+        // ignore
+      }
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      globalBgEmitter.off('update', onUpdate);
+      res.end();
+    });
+  });
+
+  // Public Media Stream with full HTTP Byte-Range (206 Partial Content) for lag-free video playback
+  app.get('/api/background/media/:slot/:mediaId', async (req, res) => {
+    await hydrateModerationFromDb(false);
+    const slotNum = Number(req.params.slot);
+    const mediaId = String(req.params.mediaId || '').trim();
+    if (![0, 1, 2].includes(slotNum) || !mediaId) {
+      res.status(404).end();
+      return;
+    }
+
+    const slotEntry = globalBackgroundConfig.slots[slotNum];
+    if (!slotEntry || slotEntry.id !== mediaId) {
+      res.status(404).end();
+      return;
+    }
+
+    const mimeType = slotEntry.mimeType || (slotEntry.type === 'image' ? 'image/png' : 'video/mp4');
+    const localPath = slotEntry.localFileName
+      ? path.join(getMediaStorageDir(), path.basename(slotEntry.localFileName))
+      : null;
+
+    if (localPath && fs.existsSync(localPath)) {
+      const stat = fs.statSync(localPath);
+      const totalSize = stat.size;
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+
+      const rangeHeader = req.headers.range;
+      if (rangeHeader && /^bytes=/i.test(rangeHeader)) {
+        const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+        if (match) {
+          const start = match[1] ? parseInt(match[1], 10) : 0;
+          const end = match[2] ? Math.min(totalSize - 1, parseInt(match[2], 10)) : totalSize - 1;
+          if (start >= 0 && start <= end && end < totalSize) {
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+            res.setHeader('Content-Length', String(end - start + 1));
+            fs.createReadStream(localPath, { start, end }).pipe(res);
+            return;
+          }
+        }
+      }
+
+      res.setHeader('Content-Length', String(totalSize));
+      fs.createReadStream(localPath).pipe(res);
+      return;
+    }
+
+    // Fallback: proxy/redirect from Supabase Storage if serverless container restarted
+    if (slotEntry.remoteUrl) {
+      res.redirect(302, slotEntry.remoteUrl);
+      return;
+    }
+
+    res.status(404).end();
+  });
+
+  // Owner Dashboard: Upload Video or Picture to Global Slot 1, 2, or 3
+  app.post('/api/admin/global-background/upload', async (req, res) => {
+    const verified = await verifyOwnerAdminRequest(req, res);
+    if (!verified) return;
+    await hydrateModerationFromDb(true);
+    const sb = verified.supabase;
+
+    const rawSlot = req.headers['x-slot-index'] ?? req.query.slot;
+    const slotNum = Number(rawSlot);
+    if (![0, 1, 2].includes(slotNum)) {
+      res.status(400).json({ error: 'Slot index must be 0, 1, or 2.' });
+      return;
+    }
+
+    const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (bodyBuf.length === 0) {
+      res.status(400).json({ error: 'Uploaded media file is empty.' });
+      return;
+    }
+
+    const rawMime = String(req.headers['content-type'] || 'application/octet-stream')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    const headerMediaType = String(req.headers['x-media-type'] || '').toLowerCase();
+    const isVideo = rawMime.startsWith('video/') || headerMediaType === 'video';
+    const isImage = rawMime.startsWith('image/') || headerMediaType === 'image';
+    if (!isVideo && !isImage) {
+      res.status(400).json({ error: 'Only video or picture files are allowed.' });
+      return;
+    }
+
+    const rawNameHeader = String(req.headers['x-file-name'] || '');
+    let decodedName = `slot-${slotNum + 1}`;
+    try {
+      if (rawNameHeader) decodedName = decodeURIComponent(rawNameHeader).slice(0, 120);
+    } catch {
+      decodedName = rawNameHeader.slice(0, 120) || `slot-${slotNum + 1}`;
+    }
+
+    const extFromMime = rawMime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || (isVideo ? 'mp4' : 'png');
+    const mediaId = `bg${slotNum}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const localFileName = `${mediaId}.${extFromMime}`;
+    const mediaDir = getMediaStorageDir();
+    const localPath = path.join(mediaDir, localFileName);
+
+    // Clean up old file in this slot if present
+    const prevSlot = globalBackgroundConfig.slots[slotNum];
+    if (prevSlot?.localFileName) {
+      const prevLocal = path.join(mediaDir, path.basename(prevSlot.localFileName));
+      try {
+        if (fs.existsSync(prevLocal)) fs.unlinkSync(prevLocal);
+      } catch {
+        // non-blocking
+      }
+    }
+
+    try {
+      fs.writeFileSync(localPath, bodyBuf);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to store uploaded media file',
+      });
+      return;
+    }
+
+    // Best-effort Supabase Storage upload so media also persists across serverless cold starts
+    let remoteUrl: string | null = null;
+    let storagePath: string | null = null;
+    if (sb) {
+      try {
+        const { data: buckets } = await sb.storage.listBuckets();
+        const exists = Array.isArray(buckets) && buckets.some((b) => b.name === GLOBAL_MEDIA_BUCKET);
+        if (!exists) {
+          await sb.storage.createBucket(GLOBAL_MEDIA_BUCKET, {
+            public: true,
+            fileSizeLimit: 100 * 1024 * 1024,
+          });
+        }
+        storagePath = `slots/${localFileName}`;
+        const { error: upErr } = await sb.storage
+          .from(GLOBAL_MEDIA_BUCKET)
+          .upload(storagePath, bodyBuf, {
+            contentType: rawMime,
+            upsert: true,
+          });
+        if (!upErr) {
+          const { data: pubData } = sb.storage.from(GLOBAL_MEDIA_BUCKET).getPublicUrl(storagePath);
+          if (pubData?.publicUrl) {
+            remoteUrl = pubData.publicUrl;
+          }
+        }
+        if (prevSlot?.storagePath) {
+          await sb.storage.from(GLOBAL_MEDIA_BUCKET).remove([prevSlot.storagePath]).catch(() => {});
+        }
+      } catch {
+        // Local file serving remains active if bucket unavailable
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    globalBackgroundConfig.slots[slotNum] = {
+      slot: slotNum as 0 | 1 | 2,
+      id: mediaId,
+      url: `/api/background/media/${slotNum}/${mediaId}`,
+      remoteUrl,
+      storagePath,
+      localFileName,
+      type: isVideo ? 'video' : 'image',
+      mimeType: rawMime === 'application/octet-stream' ? (isVideo ? 'video/mp4' : 'image/png') : rawMime,
+      name: decodedName,
+      sizeBytes: bodyBuf.length,
+      uploadedAt: nowIso,
+    };
+    globalBackgroundConfig.updatedAt = nowIso;
+
+    await persistGlobalBgConfig(sb, verified.email);
+
+    res.json({
+      ok: true,
+      config: getPublicGlobalBgConfig(),
+    });
+  });
+
+  // Owner Dashboard: Save Broadcast ON/OFF toggle or 20-minute relay interval & push live immediately
+  app.post('/api/admin/global-background/config', async (req, res) => {
+    const verified = await verifyOwnerAdminRequest(req, res);
+    if (!verified) return;
+    await hydrateModerationFromDb(true);
+    const sb = verified.supabase;
+
+    const nextEnabled =
+      typeof req.body?.enabled === 'boolean'
+        ? req.body.enabled
+        : globalBackgroundConfig.enabled;
+    const rawInterval = Number(req.body?.intervalMinutes);
+    const nextInterval =
+      Number.isFinite(rawInterval) && rawInterval >= 1
+        ? Math.min(1440, Math.round(rawInterval))
+        : globalBackgroundConfig.intervalMinutes || 20;
+    const resetRelay = Boolean(req.body?.resetRelay) || (nextEnabled && !globalBackgroundConfig.enabled);
+
+    globalBackgroundConfig = {
+      ...globalBackgroundConfig,
+      enabled: nextEnabled,
+      intervalMinutes: nextInterval,
+      startedAt: resetRelay ? Date.now() : globalBackgroundConfig.startedAt || Date.now(),
+      updatedAt: new Date().toISOString(),
+    };
+
+    await persistGlobalBgConfig(sb, verified.email);
+
+    res.json({
+      ok: true,
+      config: getPublicGlobalBgConfig(),
+    });
+  });
+
+  // Owner Dashboard: Clear a specific Global Background Slot (0, 1, or 2)
+  app.delete('/api/admin/global-background/slot/:slot', async (req, res) => {
+    const verified = await verifyOwnerAdminRequest(req, res);
+    if (!verified) return;
+    await hydrateModerationFromDb(true);
+    const sb = verified.supabase;
+
+    const slotNum = Number(req.params.slot);
+    if (![0, 1, 2].includes(slotNum)) {
+      res.status(400).json({ error: 'Invalid slot index.' });
+      return;
+    }
+
+    const prevSlot = globalBackgroundConfig.slots[slotNum];
+    if (prevSlot?.localFileName) {
+      try {
+        const localPath = path.join(getMediaStorageDir(), path.basename(prevSlot.localFileName));
+        if (fs.existsSync(localPath)) fs.unlinkSync(localPath);
+      } catch {
+        // non-blocking
+      }
+    }
+    if (sb && prevSlot?.storagePath) {
+      await sb.storage.from(GLOBAL_MEDIA_BUCKET).remove([prevSlot.storagePath]).catch(() => {});
+    }
+
+    globalBackgroundConfig.slots[slotNum] = null;
+    globalBackgroundConfig.updatedAt = new Date().toISOString();
+
+    await persistGlobalBgConfig(sb, verified.email);
+
+    res.json({
+      ok: true,
+      config: getPublicGlobalBgConfig(),
     });
   });
 

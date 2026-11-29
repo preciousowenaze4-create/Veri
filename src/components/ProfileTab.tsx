@@ -51,6 +51,7 @@ import type {
   AdminManagedUser,
   AdminTransferRecord,
   CopiedOtpRecord,
+  GlobalBackgroundConfig,
   PhoneNumberEntry,
   StrictBanEntry,
   TempEmailAccount,
@@ -64,6 +65,10 @@ import {
   saveCustomBackgroundFile,
   type CustomBackgroundState,
 } from '../utils/customBackgroundStorage';
+import {
+  getActiveGlobalSlotIndex,
+  type BackgroundSourcePreference,
+} from './BackgroundLayer';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export type ProfileSubTab = 'account' | 'transfers' | 'admin';
@@ -79,6 +84,17 @@ interface ProfileTabProps {
   avatarUrl?: string | null;
   customBackground?: CustomBackgroundState | null;
   onSaveCustomBackground?: (bg: CustomBackgroundState | null) => void;
+  globalBgConfig?: GlobalBackgroundConfig | null;
+  globalBgServerOffsetMs?: number;
+  bgSourcePreference?: BackgroundSourcePreference;
+  onChangeBgSourcePreference?: (pref: BackgroundSourcePreference) => void;
+  onUploadGlobalBgSlot?: (slot: 0 | 1 | 2, file: File) => Promise<{ ok: boolean; error?: string }>;
+  onSaveGlobalBgConfig?: (payload: {
+    enabled?: boolean;
+    intervalMinutes?: number;
+    resetRelay?: boolean;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onDeleteGlobalBgSlot?: (slot: 0 | 1 | 2) => Promise<{ ok: boolean; error?: string }>;
   onShowToast?: (msg: string) => void;
   activeEmail: TempEmailAccount | null;
   savedEmails: TempEmailAccount[];
@@ -257,6 +273,13 @@ export function ProfileTab({
   onPublishAppRelease,
   customBackground,
   onSaveCustomBackground,
+  globalBgConfig = null,
+  globalBgServerOffsetMs = 0,
+  bgSourcePreference = 'auto',
+  onChangeBgSourcePreference,
+  onUploadGlobalBgSlot,
+  onSaveGlobalBgConfig,
+  onDeleteGlobalBgSlot,
   onShowToast,
 }: ProfileTabProps) {
   const [subTab, setSubTab] = useState<ProfileSubTab>(
@@ -265,6 +288,33 @@ export function ProfileTab({
 
   const backgroundFileInputRef = useRef<HTMLInputElement | null>(null);
   const [bgUploading, setBgUploading] = useState<boolean>(false);
+  const globalSlotInputRefs = useRef<Array<HTMLInputElement | null>>([null, null, null]);
+  const [uploadingGlobalSlot, setUploadingGlobalSlot] = useState<0 | 1 | 2 | null>(null);
+  const [deletingGlobalSlot, setDeletingGlobalSlot] = useState<0 | 1 | 2 | null>(null);
+  const [savingGlobalBgConfig, setSavingGlobalBgConfig] = useState<boolean>(false);
+  const [globalBgFeedback, setGlobalBgFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [relayNowMs, setRelayNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    if (!isOwnerAdmin || subTab !== 'admin' || !globalBgConfig?.enabled) return;
+    setRelayNowMs(Date.now());
+    const id = window.setInterval(() => setRelayNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isOwnerAdmin, subTab, globalBgConfig?.enabled]);
+
+  const ownerRelayInfo = useMemo(() => {
+    const info = getActiveGlobalSlotIndex(globalBgConfig, globalBgServerOffsetMs, relayNowMs);
+    const totalSecondsLeft = Math.max(0, Math.ceil(info.nextSwitchMs / 1000));
+    const mins = Math.floor(totalSecondsLeft / 60);
+    const secs = totalSecondsLeft % 60;
+    return {
+      ...info,
+      countdownText: `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`,
+    };
+  }, [globalBgConfig, globalBgServerOffsetMs, relayNowMs]);
 
   const handleUploadBackgroundFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -799,8 +849,53 @@ export function ProfileTab({
 
             {customBackground && (
               <div className="mt-2.5 flex items-center justify-between rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3 py-2 text-xs font-bold text-emerald-800 dark:text-emerald-300">
-                <span className="truncate">Active: {customBackground.type === 'video' ? 'Full-screen background video playing' : 'Custom picture background'}</span>
-                <span className="shrink-0 rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px]">Saved</span>
+                <span className="truncate">
+                  Personal Upload Saved: {customBackground.type === 'video' ? 'Background video' : 'Custom picture'}
+                </span>
+                <span className="shrink-0 rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px]">
+                  {globalBgConfig?.enabled &&
+                  globalBgConfig.slots.some(Boolean) &&
+                  bgSourcePreference !== 'personal'
+                    ? 'Kept Safe'
+                    : 'Active'}
+                </span>
+              </div>
+            )}
+
+            {globalBgConfig?.enabled && globalBgConfig.slots.some(Boolean) && (
+              <div className="mt-3 rounded-xl border border-[#D4AF37]/35 bg-[#D4AF37]/10 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#8A6208] dark:text-[#F5D77A]">
+                  <span>Owner Global Background Broadcast is LIVE</span>
+                  <span className="rounded-md bg-[#D4AF37] px-2 py-0.5 font-mono text-[10px] font-black text-[#0A0906]">
+                    {globalBgConfig.intervalMinutes || 20}m Relay
+                  </span>
+                </div>
+                {customBackground && onChangeBgSourcePreference && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onChangeBgSourcePreference('auto')}
+                      className={`flex-1 min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors cursor-pointer ${
+                        bgSourcePreference !== 'personal'
+                          ? 'bg-[#D4AF37] text-[#0A0906]'
+                          : 'border border-[#D4AF37]/30 text-[#6E6552] dark:text-[#D5CCB8]'
+                      }`}
+                    >
+                      Owner Broadcast (Live)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeBgSourcePreference('personal')}
+                      className={`flex-1 min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors cursor-pointer ${
+                        bgSourcePreference === 'personal'
+                          ? 'bg-[#D4AF37] text-[#0A0906]'
+                          : 'border border-[#D4AF37]/30 text-[#6E6552] dark:text-[#D5CCB8]'
+                      }`}
+                    >
+                      My Personal Background
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -1429,7 +1524,378 @@ export function ProfileTab({
       {/* TAB 3: ADMIN (OWNER-ONLY — COMPACT, RIGHT INSIDE PROFILE) */}
       {/* ======================================================== */}
       {isOwnerAdmin && subTab === 'admin' && (
-        <div className="space-y-4">
+        <div className="space-y-5">
+          {/* 00. Owner Global 3-Video / Picture Broadcast Studio */}
+          {onUploadGlobalBgSlot && onSaveGlobalBgConfig && (
+            <section
+              id="owner-global-background-section"
+              className="rounded-2xl border border-[#D4AF37]/45 bg-white p-5 sm:p-6 space-y-5 dark:bg-[#14120D]"
+            >
+              {/* Spacious Header & Master ON/OFF Switch */}
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#D4AF37] text-[#0A0906]">
+                    <Video className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <h2 className="font-display text-base font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+                      Global Background Broadcast (3-Video Relay)
+                    </h2>
+                    <p className="text-xs leading-relaxed text-[#6E6552] dark:text-[#A89F8C]">
+                      Upload up to 3 videos or pictures below. When turned ON, they automatically play full-screen on every user&apos;s app and smoothly change every {globalBgConfig?.intervalMinutes || 20} minutes without blinking.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(globalBgConfig?.enabled)}
+                  disabled={savingGlobalBgConfig}
+                  onClick={async () => {
+                    setGlobalBgFeedback(null);
+                    setSavingGlobalBgConfig(true);
+                    const nextEnabled = !globalBgConfig?.enabled;
+                    const res = await onSaveGlobalBgConfig({
+                      enabled: nextEnabled,
+                      intervalMinutes: globalBgConfig?.intervalMinutes || 20,
+                      resetRelay: nextEnabled,
+                    });
+                    setSavingGlobalBgConfig(false);
+                    if (res.ok) {
+                      setGlobalBgFeedback({
+                        type: 'success',
+                        text: nextEnabled
+                          ? 'Broadcast is ON! Every user sees your rotating slots live.'
+                          : 'Broadcast turned OFF. Users return to their personal background.',
+                      });
+                    } else {
+                      setGlobalBgFeedback({
+                        type: 'error',
+                        text: res.error || 'Could not update broadcast toggle',
+                      });
+                    }
+                  }}
+                  className="inline-flex min-h-[44px] items-center gap-3 rounded-2xl border border-[#D4AF37]/35 bg-[#FAF7F0] px-4 py-2 text-xs font-extrabold text-[#1A160D] hover:bg-[#D4AF37]/10 disabled:opacity-60 cursor-pointer shrink-0 dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
+                >
+                  <span>
+                    {globalBgConfig?.enabled ? 'Broadcast ON' : 'Broadcast OFF'}
+                  </span>
+                  <span
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                      globalBgConfig?.enabled ? 'bg-emerald-500' : 'bg-[#6E6552]/40 dark:bg-[#2A2418]'
+                    }`}
+                  >
+                    <span
+                      data-keep-solid="true"
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                        globalBgConfig?.enabled ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </span>
+                </button>
+              </div>
+
+              {/* Relay Countdown & Interval Controls */}
+              <div className="rounded-2xl border border-[#D4AF37]/25 bg-[#FAF7F0] p-4 space-y-3.5 dark:bg-[#0B0A07]">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs font-bold text-[#1A160D] dark:text-[#FAF6EC]">
+                    <Clock className="h-4 w-4 text-[#D4AF37] shrink-0" />
+                    {globalBgConfig?.enabled && ownerRelayInfo.activeSlot ? (
+                      <span>
+                        Playing Now: <strong className="text-[#8A6208] dark:text-[#F5D77A]">Slot {ownerRelayInfo.activeSlot.slot + 1}</strong>
+                        {ownerRelayInfo.populated.length > 1
+                          ? ` · Next switch in ${ownerRelayInfo.countdownText}`
+                          : ' · Single slot continuous'}
+                      </span>
+                    ) : (
+                      <span>
+                        Relay Timer: Every <strong>{globalBgConfig?.intervalMinutes || 20} minutes</strong> ({ownerRelayInfo.populated.length}/3 slots uploaded)
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={savingGlobalBgConfig || ownerRelayInfo.populated.length === 0}
+                    onClick={async () => {
+                      setGlobalBgFeedback(null);
+                      setSavingGlobalBgConfig(true);
+                      const res = await onSaveGlobalBgConfig({
+                        enabled: true,
+                        intervalMinutes: globalBgConfig?.intervalMinutes || 20,
+                        resetRelay: true,
+                      });
+                      setSavingGlobalBgConfig(false);
+                      if (res.ok) {
+                        setGlobalBgFeedback({
+                          type: 'success',
+                          text: 'Saved and synced live! Relay restarted from Slot 1 for all users.',
+                        });
+                      } else {
+                        setGlobalBgFeedback({
+                          type: 'error',
+                          text: res.error || 'Could not sync relay',
+                        });
+                      }
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#D4AF37] px-3.5 py-1.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingGlobalBgConfig ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    <span>Save &amp; Sync Relay</span>
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-bold text-[#6E6552] dark:text-[#A89F8C] mr-1">
+                    Switch Every:
+                  </span>
+                  {[
+                    { mins: 20, label: '20 Min (Default)' },
+                    { mins: 10, label: '10 Min' },
+                    { mins: 5, label: '5 Min' },
+                    { mins: 1, label: '1 Min (Test)' },
+                  ].map((opt) => {
+                    const activeInterval = (globalBgConfig?.intervalMinutes || 20) === opt.mins;
+                    return (
+                      <button
+                        key={opt.mins}
+                        type="button"
+                        disabled={savingGlobalBgConfig}
+                        onClick={async () => {
+                          setGlobalBgFeedback(null);
+                          setSavingGlobalBgConfig(true);
+                          const res = await onSaveGlobalBgConfig({
+                            intervalMinutes: opt.mins,
+                            resetRelay: true,
+                          });
+                          setSavingGlobalBgConfig(false);
+                          if (res.ok) {
+                            setGlobalBgFeedback({
+                              type: 'success',
+                              text: `Relay timing updated to every ${opt.mins} minute(s).`,
+                            });
+                          } else {
+                            setGlobalBgFeedback({
+                              type: 'error',
+                              text: res.error || 'Could not update interval',
+                            });
+                          }
+                        }}
+                        className={`rounded-xl px-3 py-1.5 text-xs font-extrabold transition-colors cursor-pointer ${
+                          activeInterval
+                            ? 'bg-[#D4AF37] text-[#0A0906]'
+                            : 'border border-[#D4AF37]/25 bg-white text-[#6E6552] hover:bg-[#D4AF37]/10 dark:bg-[#14120D] dark:text-[#D5CCB8]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 3 Spacious Upload Cards (Slot 1, Slot 2, Slot 3) */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                {([0, 1, 2] as const).map((slotIndex) => {
+                  const slotData = globalBgConfig?.slots?.[slotIndex] || null;
+                  const isLiveNow =
+                    Boolean(globalBgConfig?.enabled) &&
+                    ownerRelayInfo.activeSlot?.slot === slotIndex;
+                  const isUploadingThis = uploadingGlobalSlot === slotIndex;
+                  const isDeletingThis = deletingGlobalSlot === slotIndex;
+
+                  return (
+                    <div
+                      key={slotIndex}
+                      className={`rounded-2xl border p-4 space-y-3.5 transition-colors ${
+                        isLiveNow
+                          ? 'border-emerald-500/70 bg-emerald-500/5'
+                          : 'border-[#D4AF37]/30 bg-[#FAF7F0]/70 dark:bg-[#0B0A07]'
+                      }`}
+                    >
+                      <input
+                        ref={(el) => {
+                          globalSlotInputRefs.current[slotIndex] = el;
+                        }}
+                        type="file"
+                        accept="video/*,image/*"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          if (!file.type.startsWith('video/') && !file.type.startsWith('image/')) {
+                            setGlobalBgFeedback({
+                              type: 'error',
+                              text: 'Please choose a valid video or picture file.',
+                            });
+                            return;
+                          }
+                          setGlobalBgFeedback(null);
+                          setUploadingGlobalSlot(slotIndex);
+                          const res = await onUploadGlobalBgSlot(slotIndex, file);
+                          setUploadingGlobalSlot(null);
+                          if (res.ok) {
+                            setGlobalBgFeedback({
+                              type: 'success',
+                              text: `Slot ${slotIndex + 1} uploaded & saved live!`,
+                            });
+                          } else {
+                            setGlobalBgFeedback({
+                              type: 'error',
+                              text: res.error || `Failed to upload Slot ${slotIndex + 1}`,
+                            });
+                          }
+                        }}
+                      />
+
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display text-sm font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+                          Video / Picture {slotIndex + 1}
+                        </span>
+                        {isLiveNow ? (
+                          <span className="rounded-full bg-emerald-500 px-2.5 py-0.5 font-mono text-[10px] font-black uppercase text-white">
+                            LIVE NOW
+                          </span>
+                        ) : slotData ? (
+                          <span className="rounded-full bg-[#D4AF37]/20 px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase text-[#8A6208] dark:text-[#F5D77A]">
+                            Ready
+                          </span>
+                        ) : (
+                          <span className="rounded-full border border-[#D4AF37]/25 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-[#6E6552] dark:text-[#A89F8C]">
+                            Empty
+                          </span>
+                        )}
+                      </div>
+
+                      {slotData ? (
+                        <div className="relative h-44 w-full overflow-hidden rounded-xl border border-[#D4AF37]/30 bg-[#0A0906]">
+                          {slotData.type === 'video' ? (
+                            <video
+                              key={slotData.url}
+                              src={slotData.url}
+                              autoPlay
+                              loop
+                              muted
+                              playsInline
+                              preload="metadata"
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <img
+                              key={slotData.url}
+                              src={slotData.url}
+                              alt={slotData.name}
+                              className="h-full w-full object-cover"
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isUploadingThis}
+                          onClick={() => globalSlotInputRefs.current[slotIndex]?.click()}
+                          className="flex h-44 w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#D4AF37]/35 bg-white/60 px-4 text-center text-xs font-bold text-[#8A6208] hover:bg-[#D4AF37]/10 transition-colors cursor-pointer dark:bg-[#14120D] dark:text-[#F5D77A]"
+                        >
+                          {isUploadingThis ? (
+                            <>
+                              <Loader2 className="h-6 w-6 animate-spin text-[#D4AF37]" />
+                              <span>Uploading Slot {slotIndex + 1}...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Upload className="h-6 w-6 text-[#D4AF37]" />
+                              <span>Tap to upload Slot {slotIndex + 1}</span>
+                              <span className="text-[10px] font-normal text-[#6E6552] dark:text-[#A89F8C]">
+                                Video or Picture (up to 100MB)
+                              </span>
+                            </>
+                          )}
+                        </button>
+                      )}
+
+                      {slotData && (
+                        <p className="truncate font-mono text-[11px] text-[#6E6552] dark:text-[#A89F8C]">
+                          {slotData.name}
+                          {typeof slotData.sizeBytes === 'number'
+                            ? ` · ${(slotData.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                            : ''}
+                        </p>
+                      )}
+
+                      <div className="flex items-center gap-2.5 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={isUploadingThis || isDeletingThis}
+                          onClick={() => globalSlotInputRefs.current[slotIndex]?.click()}
+                          className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#D4AF37] px-3 py-2 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] disabled:opacity-60 cursor-pointer"
+                        >
+                          {isUploadingThis ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {isUploadingThis
+                              ? 'Uploading...'
+                              : slotData
+                                ? 'Replace'
+                                : 'Upload'}
+                          </span>
+                        </button>
+
+                        {slotData && onDeleteGlobalBgSlot && (
+                          <button
+                            type="button"
+                            disabled={isUploadingThis || isDeletingThis}
+                            onClick={async () => {
+                              setGlobalBgFeedback(null);
+                              setDeletingGlobalSlot(slotIndex);
+                              const res = await onDeleteGlobalBgSlot(slotIndex);
+                              setDeletingGlobalSlot(null);
+                              if (!res.ok) {
+                                setGlobalBgFeedback({
+                                  type: 'error',
+                                  text: res.error || `Could not remove Slot ${slotIndex + 1}`,
+                                });
+                              }
+                            }}
+                            aria-label={`Remove slot ${slotIndex + 1}`}
+                            className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-500/20 disabled:opacity-60 cursor-pointer dark:text-rose-300"
+                          >
+                            {isDeletingThis ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                            <span>Remove</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {globalBgFeedback && (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+                    globalBgFeedback.type === 'success'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-200'
+                  }`}
+                >
+                  {globalBgFeedback.text}
+                </div>
+              )}
+            </section>
+          )}
+
           {/* 0a. Owner Dash User Coins / Token Top-Up */}
           {onGrantUserCoins && (
             <section

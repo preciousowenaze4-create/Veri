@@ -10482,7 +10482,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
     if (slotEntry.storagePath) {
       try {
-        const sb = getSupabaseAdminClient();
+        const sb = getSupabaseServerClient();
         if (sb) {
           const { data: pubData } = sb.storage.from(GLOBAL_MEDIA_BUCKET).getPublicUrl(slotEntry.storagePath);
           if (pubData?.publicUrl) {

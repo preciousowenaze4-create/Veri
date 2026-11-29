@@ -536,6 +536,13 @@ export interface GlobalBackgroundSlot {
   uploadedAt: string;
 }
 
+export interface NumbersLockConfig {
+  locked: boolean;
+  message: string;
+  updatedAt: string;
+  updatedBy?: string | null;
+}
+
 export interface GlobalBackgroundConfig {
   enabled: boolean;
   intervalMinutes: number;
@@ -547,5 +554,6 @@ export interface GlobalBackgroundConfig {
     GlobalBackgroundSlot | null,
     GlobalBackgroundSlot | null
   ];
+  numbersLock?: NumbersLockConfig;
 }
 

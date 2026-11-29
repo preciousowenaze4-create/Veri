@@ -10,23 +10,37 @@
 
   html {
     font-family: var(--font-sans);
-    min-height: 100dvh;
-    overscroll-behavior-y: contain;
+    height: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
+    touch-action: manipulation;
     -webkit-text-size-adjust: 100%;
   }
 
   body {
-    min-height: 100dvh;
-    overscroll-behavior-y: contain;
-    overflow-x: hidden;
+    height: 100%;
+    height: 100dvh;
+    overflow: hidden;
+    overscroll-behavior: none;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
   }
 
   #root {
-    min-height: 100dvh;
+    height: 100%;
+    height: 100dvh;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
+  }
+
+  @media (hover: none) and (pointer: coarse) {
+    input:not([type="checkbox"]):not([type="radio"]),
+    textarea,
+    select {
+      font-size: 16px !important;
+    }
   }
 
   header, nav, button, [role="tab"] {
@@ -55,6 +69,14 @@
 
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.app-scroll-region {
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
 }
 
 /* ==========================================================================

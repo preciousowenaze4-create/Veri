@@ -3189,6 +3189,43 @@ export function createApiApp() {
     };
   }
 
+  const DEFAULT_NUMBERS_LOCK_MESSAGE = 'Number not available right now.';
+
+  interface ServerNumbersLockConfig {
+    locked: boolean;
+    message: string;
+    updatedAt: string;
+    updatedBy: string | null;
+  }
+
+  function loadInitialNumbersLockConfig(): ServerNumbersLockConfig {
+    const empty: ServerNumbersLockConfig = {
+      locked: false,
+      message: DEFAULT_NUMBERS_LOCK_MESSAGE,
+      updatedAt: new Date(0).toISOString(),
+      updatedBy: null,
+    };
+    try {
+      const cfgPath = path.join(getMediaStorageDir(), 'numbers-lock-config.json');
+      if (!fs.existsSync(cfgPath)) return empty;
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Partial<ServerNumbersLockConfig>;
+      return {
+        locked: Boolean(parsed.locked),
+        message:
+          typeof parsed.message === 'string' && parsed.message.trim()
+            ? parsed.message.trim().slice(0, 180)
+            : DEFAULT_NUMBERS_LOCK_MESSAGE,
+        updatedAt:
+          typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+        updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : null,
+      };
+    } catch {
+      return empty;
+    }
+  }
+
+  let numbersLockConfig: ServerNumbersLockConfig = loadInitialNumbersLockConfig();
+
   function getPublicGlobalBgConfig() {
     return {
       enabled: Boolean(globalBackgroundConfig.enabled),
@@ -3209,6 +3246,12 @@ export function createApiApp() {
         Omit<ServerGlobalBackgroundSlot, 'storagePath' | 'localFileName'> | null,
         Omit<ServerGlobalBackgroundSlot, 'storagePath' | 'localFileName'> | null
       ],
+      numbersLock: {
+        locked: Boolean(numbersLockConfig.locked),
+        message: numbersLockConfig.message || DEFAULT_NUMBERS_LOCK_MESSAGE,
+        updatedAt: numbersLockConfig.updatedAt,
+        updatedBy: numbersLockConfig.updatedBy,
+      },
     };
   }
 
@@ -3298,6 +3341,39 @@ export function createApiApp() {
       }
     }
 
+    globalBgEmitter.emit('update', getPublicGlobalBgConfig());
+  }
+
+  async function persistNumbersLockConfig(
+    sb: SupabaseClient | null,
+    updatedBy?: string | null
+  ): Promise<void> {
+    try {
+      const cfgPath = path.join(getMediaStorageDir(), 'numbers-lock-config.json');
+      fs.writeFileSync(cfgPath, JSON.stringify(numbersLockConfig, null, 2), 'utf8');
+    } catch {
+      // non-blocking
+    }
+
+    if (sb) {
+      try {
+        await sb.from('user_moderation').upsert(
+          {
+            user_id: 'numbers_lock:config',
+            email: null,
+            status: 'meta',
+            reason: JSON.stringify(numbersLockConfig),
+            updated_by: updatedBy || OWNER_ADMIN_EMAIL,
+            updated_at: numbersLockConfig.updatedAt,
+          },
+          { onConflict: 'user_id' }
+        );
+      } catch {
+        // non-blocking
+      }
+    }
+
+    globalBgEmitter.emit('numbers_lock', numbersLockConfig);
     globalBgEmitter.emit('update', getPublicGlobalBgConfig());
   }
   interface PushSubscriptionRecord {
@@ -3968,6 +4044,33 @@ export function createApiApp() {
                     ? parsed.updatedAt
                     : new Date().toISOString(),
                 slots,
+              };
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+
+        if (uid === 'numbers_lock:config' && reason) {
+          try {
+            const parsed = JSON.parse(reason) as Partial<ServerNumbersLockConfig>;
+            const dbUpdatedMs = parsed.updatedAt ? Date.parse(parsed.updatedAt) : 0;
+            const localUpdatedMs = numbersLockConfig.updatedAt
+              ? Date.parse(numbersLockConfig.updatedAt)
+              : 0;
+            if (dbUpdatedMs >= localUpdatedMs) {
+              numbersLockConfig = {
+                locked: Boolean(parsed.locked),
+                message:
+                  typeof parsed.message === 'string' && parsed.message.trim()
+                    ? parsed.message.trim().slice(0, 180)
+                    : DEFAULT_NUMBERS_LOCK_MESSAGE,
+                updatedAt:
+                  typeof parsed.updatedAt === 'string'
+                    ? parsed.updatedAt
+                    : new Date().toISOString(),
+                updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : null,
               };
             }
           } catch {
@@ -9515,20 +9618,25 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    const sendEvent = (payload: unknown) => {
+    const sendEvent = (eventName: string, payload: unknown) => {
       try {
-        res.write(`event: background\ndata: ${JSON.stringify(payload)}\n\n`);
+        res.write(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
       } catch {
         // ignore broken pipe
       }
     };
 
-    sendEvent(getPublicGlobalBgConfig());
+    sendEvent('background', getPublicGlobalBgConfig());
+    sendEvent('numbers_lock', numbersLockConfig);
 
     const onUpdate = (cfg: unknown) => {
-      sendEvent(cfg);
+      sendEvent('background', cfg);
+    };
+    const onNumbersLock = (lockCfg: unknown) => {
+      sendEvent('numbers_lock', lockCfg);
     };
     globalBgEmitter.on('update', onUpdate);
+    globalBgEmitter.on('numbers_lock', onNumbersLock);
 
     const heartbeat = setInterval(() => {
       try {
@@ -9541,7 +9649,20 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     req.on('close', () => {
       clearInterval(heartbeat);
       globalBgEmitter.off('update', onUpdate);
+      globalBgEmitter.off('numbers_lock', onNumbersLock);
       res.end();
+    });
+  });
+
+  // Public: Read Owner's Virtual Phone Number Key Lock status
+  app.get('/api/numbers/lock-status', async (_req, res) => {
+    await hydrateModerationFromDb(false);
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.json({
+      locked: Boolean(numbersLockConfig.locked),
+      message: numbersLockConfig.message || DEFAULT_NUMBERS_LOCK_MESSAGE,
+      updatedAt: numbersLockConfig.updatedAt,
+      updatedBy: numbersLockConfig.updatedBy,
     });
   });
 
@@ -9794,6 +9915,39 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
     res.json({
       ok: true,
+      config: getPublicGlobalBgConfig(),
+    });
+  });
+
+  // Owner Dashboard: Toggle Virtual Phone Number Key Lock ON/OFF across all users
+  app.post('/api/admin/numbers/lock', async (req, res) => {
+    const verified = await verifyOwnerAdminRequest(req, res);
+    if (!verified) return;
+    await hydrateModerationFromDb(true);
+
+    if (typeof req.body?.locked !== 'boolean') {
+      res.status(400).json({ error: 'Invalid lock toggle payload (locked boolean required).' });
+      return;
+    }
+
+    const nextMessage =
+      typeof req.body?.message === 'string' && req.body.message.trim()
+        ? req.body.message.trim().slice(0, 180)
+        : DEFAULT_NUMBERS_LOCK_MESSAGE;
+
+    numbersLockConfig = {
+      locked: req.body.locked,
+      message: nextMessage,
+      updatedAt: new Date().toISOString(),
+      updatedBy: verified.email,
+    };
+
+    const sb = getSupabaseServerClient();
+    await persistNumbersLockConfig(sb, verified.email);
+
+    res.json({
+      ok: true,
+      numbersLock: numbersLockConfig,
       config: getPublicGlobalBgConfig(),
     });
   });
@@ -10593,6 +10747,16 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   app.post('/api/numbers/acquire', async (req, res) => {
     const caller = await assertCallerNotModerated(req, res);
     if (!caller) return;
+
+    await hydrateModerationFromDb(false);
+    if (numbersLockConfig.locked) {
+      res.status(503).json({
+        code: 'NUMBERS_LOCKED',
+        locked: true,
+        error: numbersLockConfig.message || DEFAULT_NUMBERS_LOCK_MESSAGE,
+      });
+      return;
+    }
 
     const requestedProvider = String(req.body?.provider || 'fivesim').toLowerCase();
     const provider: 'fivesim' | 'grizzly' =

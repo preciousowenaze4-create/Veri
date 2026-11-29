@@ -95,7 +95,7 @@ export function BackgroundLayer({
     globalConfig?.enabled && populatedGlobalSlots.length > 0 && preference !== 'personal'
   );
 
-  // Synchronized 20-minute timer tick + resume recalculation
+  // Synchronized 20-minute timer tick + resume recalculation + 10s backup tick for mobile sleep
   useEffect(() => {
     if (!ownerBroadcastActive || !globalConfig) return;
 
@@ -112,6 +112,13 @@ export function BackgroundLayer({
       }, nextSwitchMs + 40);
     }
 
+    let backupIntervalId: number | null = null;
+    if (populatedGlobalSlots.length > 1) {
+      backupIntervalId = window.setInterval(() => {
+        setRelayTick(Date.now());
+      }, 10_000);
+    }
+
     const handleResume = () => {
       if (document.visibilityState === 'hidden') return;
       setRelayTick(Date.now());
@@ -123,14 +130,15 @@ export function BackgroundLayer({
 
     return () => {
       if (timerId !== null) window.clearTimeout(timerId);
+      if (backupIntervalId !== null) window.clearInterval(backupIntervalId);
       window.removeEventListener('focus', handleResume);
       window.removeEventListener('pageshow', handleResume);
       document.removeEventListener('visibilitychange', handleResume);
     };
-  }, [ownerBroadcastActive, globalConfig, serverTimeOffsetMs, relayTick]);
+  }, [ownerBroadcastActive, globalConfig, populatedGlobalSlots.length, serverTimeOffsetMs, relayTick]);
 
   // Background pre-warmer: silently caches all active owner slots into Cache API & Blob URLs
-  // so 20-minute switches never blink or lag even on slow connections.
+  // so 20-minute switches never blink or lag even on slow mobile connections.
   useEffect(() => {
     let cancelled = false;
     const activeIds = new Set(populatedGlobalSlots.map((s) => s.id));
@@ -164,6 +172,12 @@ export function BackgroundLayer({
       }
       inFlightPreloadsRef.current.add(slot.id);
       try {
+        if (slot.type === 'image') {
+          const preImg = new Image();
+          preImg.decoding = 'async';
+          preImg.src = slot.url;
+        }
+
         let blob: Blob | null = null;
         if ('caches' in window) {
           const cache = await window.caches.open(GLOBAL_BG_CACHE_NAME);
@@ -205,7 +219,7 @@ export function BackgroundLayer({
       }
     };
 
-    // Prioritize warming the currently playing slot first, then the remaining slots sequentially
+    // Prioritize active slot first (so cache hits right away), then warm remaining slots in parallel
     const { activeSlot } = getActiveGlobalSlotIndex(globalConfig, serverTimeOffsetMs, Date.now());
     const ordered = [...populatedGlobalSlots].sort((a, b) => {
       if (a.id === activeSlot?.id) return -1;
@@ -214,9 +228,12 @@ export function BackgroundLayer({
     });
 
     void (async () => {
-      for (const slot of ordered) {
-        if (cancelled) break;
-        await warmSlot(slot);
+      const [first, ...rest] = ordered;
+      if (first && !cancelled) {
+        await warmSlot(first);
+      }
+      if (!cancelled && rest.length > 0) {
+        await Promise.allSettled(rest.map((slot) => warmSlot(slot)));
       }
     })();
 

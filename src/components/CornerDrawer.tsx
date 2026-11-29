@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import {
   ArrowRight,
   Home,
+  Lock,
   LogOut,
   MailPlus,
   Moon,
@@ -23,6 +24,7 @@ interface CornerDrawerProps {
   activeTab: TabId;
   activeEmailAddress: string | null;
   walletBalance?: number;
+  numbersLocked?: boolean;
   isDark: boolean;
   onClose: () => void;
   onNavigate: (tab: TabId) => void;
@@ -41,6 +43,7 @@ export function CornerDrawer({
   activeTab,
   activeEmailAddress,
   walletBalance = 0,
+  numbersLocked = false,
   isDark,
   onClose,
   onNavigate,
@@ -215,6 +218,7 @@ export function CornerDrawer({
               >
                 <Phone className="h-4 w-4 shrink-0" />
                 <span>Phone Numbers</span>
+                {numbersLocked && <Lock className="ml-auto h-3.5 w-3.5 shrink-0 opacity-80" />}
               </button>
 
               <button

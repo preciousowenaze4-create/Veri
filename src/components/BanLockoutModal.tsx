@@ -201,8 +201,8 @@ export function BanLockoutModal({
     formatDateLabel(lockout.bannedAt || script?.generatedAt) || 'Recent';
 
   return (
-    <main className="mx-auto flex min-h-[82vh] w-full max-w-2xl items-center justify-center px-3 py-6 sm:px-4">
-      <div className="w-full overflow-hidden rounded-3xl border border-rose-500/45 bg-white shadow-2xl dark:bg-[#14120D]">
+    <main className="app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-2xl px-3 py-6 sm:px-4">
+      <div className="my-auto w-full overflow-hidden rounded-3xl border border-rose-500/45 bg-white shadow-2xl dark:bg-[#14120D]">
         {/* Facebook-style Security Review Header */}
         <div className="border-b border-[#D4AF37]/20 bg-[#FAF7F0] px-5 py-4 sm:px-6 dark:bg-[#0B0A07]">
           <div className="flex items-start justify-between gap-3">

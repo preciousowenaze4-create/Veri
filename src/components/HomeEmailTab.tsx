@@ -8,6 +8,7 @@ import {
   Inbox,
   KeyRound,
   Loader2,
+  Lock,
   MailPlus,
   Phone,
   RefreshCw,
@@ -22,6 +23,7 @@ import { formatRelativeTime } from '../utils/clipboard';
 interface HomeEmailTabProps {
   emailDomain?: string;
   isOwnerAdmin?: boolean;
+  numbersLocked?: boolean;
   activeEmail: TempEmailAccount | null;
   savedEmails: TempEmailAccount[];
   messages: EmailMessageSummary[];
@@ -67,6 +69,7 @@ function providerName(domain: string, mode?: string): string {
 export function HomeEmailTab({
   emailDomain = 'veribox.name.ng',
   isOwnerAdmin = false,
+  numbersLocked = false,
   activeEmail,
   savedEmails,
   messages,
@@ -188,6 +191,7 @@ export function HomeEmailTab({
           >
             <Phone className="h-3.5 w-3.5 shrink-0" />
             <span>Phone No.</span>
+            {numbersLocked && <Lock className="h-3 w-3 shrink-0" aria-label="Locked" />}
           </button>
 
           <button

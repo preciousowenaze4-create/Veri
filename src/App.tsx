@@ -59,6 +59,7 @@ import type {
   NumberProviderId,
   NumberProviderQuote,
   NumberServiceOption,
+  NumbersLockConfig,
   PhoneNumberEntry,
   PlatformFilter,
   PrivateNumberOrder,
@@ -80,7 +81,9 @@ import { CUSTOM_EMAIL_DOMAIN } from './utils/directEmailFallback';
 import {
   ensureSupabaseClient,
   getActiveSupabaseClient,
+  readCachedAuthUser,
   syncSupabaseRealtimeAuth,
+  writeCachedAuthUser,
 } from './utils/supabase';
 
 const STORAGE_KEYS = {
@@ -98,6 +101,8 @@ const STORAGE_KEYS = {
   creditedRefs: 'veribox_credited_refs_v2',
   pendingRef: 'veribox_pending_paystack_ref',
   dailyGenerateQuota: 'veribox_daily_generate_quota_v1',
+  globalBgCache: 'veribox_global_bg_cache_v1',
+  numbersLockCache: 'veribox_numbers_lock_cache_v1',
 };
 
 const FREE_DAILY_EMAIL_LIMIT = 5;
@@ -238,9 +243,9 @@ export default function App() {
   );
   const countdown = 3;
 
-  // Supabase Auth & Naira Wallet Balance state (synced with Supabase & Paystack webhook)
-  const [authUser, setAuthUser] = useState<SupabaseUser | null>(null);
-  const [authHydrated, setAuthHydrated] = useState<boolean>(false);
+  // Supabase Auth & Naira Wallet Balance state (0ms cached hydration for installed PWAs, verified quietly in background)
+  const [authUser, setAuthUser] = useState<SupabaseUser | null>(() => readCachedAuthUser());
+  const [authHydrated, setAuthHydrated] = useState<boolean>(() => Boolean(readCachedAuthUser()));
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authActionReason, setAuthActionReason] = useState<string | null>(null);
   const pendingAuthActionRef = useRef<(() => void) | null>(null);
@@ -314,7 +319,23 @@ export default function App() {
   const [customBackground, setCustomBackground] = useState<CustomBackgroundState | null>(() =>
     readSyncLegacyCustomBackground()
   );
-  const [globalBgConfig, setGlobalBgConfig] = useState<GlobalBackgroundConfig | null>(null);
+  const [globalBgConfig, setGlobalBgConfig] = useState<GlobalBackgroundConfig | null>(() =>
+    readStorage<GlobalBackgroundConfig | null>(STORAGE_KEYS.globalBgCache, null)
+  );
+  const [numbersLock, setNumbersLock] = useState<NumbersLockConfig>(() => {
+    const cachedLock = readStorage<NumbersLockConfig | null>(STORAGE_KEYS.numbersLockCache, null);
+    if (cachedLock && typeof cachedLock.locked === 'boolean') return cachedLock;
+    const cachedBg = readStorage<GlobalBackgroundConfig | null>(STORAGE_KEYS.globalBgCache, null);
+    if (cachedBg?.numbersLock && typeof cachedBg.numbersLock.locked === 'boolean') {
+      return cachedBg.numbersLock;
+    }
+    return {
+      locked: false,
+      message: 'Number not available right now.',
+      updatedAt: new Date(0).toISOString(),
+      updatedBy: null,
+    };
+  });
   const [globalBgServerOffsetMs, setGlobalBgServerOffsetMs] = useState<number>(0);
   const [bgSourcePreference, setBgSourcePreference] = useState<BackgroundSourcePreference>(() => {
     const saved = readStorage<string | null>('veribox_bg_source_pref_v1', null);
@@ -379,15 +400,67 @@ export default function App() {
     };
   }, [handleSaveCustomBackground]);
 
-  const applyGlobalBgPayload = useCallback((data: GlobalBackgroundConfig | null) => {
-    if (!data || !Array.isArray(data.slots)) return;
-    if (typeof data.serverNow === 'number' && Number.isFinite(data.serverNow)) {
-      setGlobalBgServerOffsetMs(data.serverNow - Date.now());
+  const applyNumbersLockPayload = useCallback((lockCfg: NumbersLockConfig | null | undefined) => {
+    if (!lockCfg || typeof lockCfg.locked !== 'boolean') return;
+    const normalized: NumbersLockConfig = {
+      locked: Boolean(lockCfg.locked),
+      message:
+        typeof lockCfg.message === 'string' && lockCfg.message.trim()
+          ? lockCfg.message.trim()
+          : 'Number not available right now.',
+      updatedAt: lockCfg.updatedAt || new Date().toISOString(),
+      updatedBy: lockCfg.updatedBy ?? null,
+    };
+    setNumbersLock(normalized);
+    try {
+      localStorage.setItem(STORAGE_KEYS.numbersLockCache, JSON.stringify(normalized));
+    } catch {
+      // non-blocking
     }
-    setGlobalBgConfig(data);
   }, []);
 
-  // Real-time SSE + hydration for Owner's Global 3-Video/Picture Background Broadcast
+  const applyGlobalBgPayload = useCallback(
+    (data: GlobalBackgroundConfig | null) => {
+      if (!data || !Array.isArray(data.slots)) return;
+      if (typeof data.serverNow === 'number' && Number.isFinite(data.serverNow)) {
+        setGlobalBgServerOffsetMs(data.serverNow - Date.now());
+      }
+      setGlobalBgConfig(data);
+      try {
+        localStorage.setItem(STORAGE_KEYS.globalBgCache, JSON.stringify(data));
+      } catch {
+        // non-blocking
+      }
+      if (data.numbersLock) {
+        applyNumbersLockPayload(data.numbersLock);
+      }
+    },
+    [applyNumbersLockPayload]
+  );
+
+  // Lock Safari / iOS / Android PWA pinch-zoom & gesture zooming across dashboard & inputs
+  useEffect(() => {
+    const preventGesture = (e: Event) => {
+      e.preventDefault();
+    };
+    const preventPinchTouch = (e: TouchEvent) => {
+      if (e.touches.length > 1) {
+        e.preventDefault();
+      }
+    };
+    document.addEventListener('gesturestart', preventGesture, { passive: false });
+    document.addEventListener('gesturechange', preventGesture, { passive: false });
+    document.addEventListener('gestureend', preventGesture, { passive: false });
+    document.addEventListener('touchmove', preventPinchTouch, { passive: false });
+    return () => {
+      document.removeEventListener('gesturestart', preventGesture);
+      document.removeEventListener('gesturechange', preventGesture);
+      document.removeEventListener('gestureend', preventGesture);
+      document.removeEventListener('touchmove', preventPinchTouch);
+    };
+  }, []);
+
+  // Real-time SSE + hydration for Owner's Global 3-Video/Picture Background Broadcast & Phone Number Key Lock
   useEffect(() => {
     let active = true;
     let source: EventSource | null = null;
@@ -421,6 +494,15 @@ export default function App() {
           applyGlobalBgPayload(parsed);
         } catch {
           // ignore malformed keepalive
+        }
+      });
+      source.addEventListener('numbers_lock', (evt: MessageEvent) => {
+        if (!active) return;
+        try {
+          const parsed = JSON.parse(evt.data) as NumbersLockConfig;
+          applyNumbersLockPayload(parsed);
+        } catch {
+          // ignore
         }
       });
       source.onerror = () => {
@@ -461,7 +543,7 @@ export default function App() {
       window.removeEventListener('online', handleResumeSync);
       window.removeEventListener('focus', handleResumeSync);
     };
-  }, [applyGlobalBgPayload]);
+  }, [applyGlobalBgPayload, applyNumbersLockPayload]);
 
   // Private Numbers Flow state (Setup -> Active Receiver -> History)
   const [services, setServices] = useState<NumberServiceOption[]>(DEFAULT_SERVICES);
@@ -1973,6 +2055,54 @@ export default function App() {
     [isOwnerAdmin, getAuthAccessToken, applyGlobalBgPayload, showToast]
   );
 
+  const handleSaveNumbersLock = useCallback(
+    async (payload: {
+      locked: boolean;
+      message?: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      if (!isOwnerAdmin) return { ok: false, error: 'Owner access required' };
+      try {
+        const token = await getAuthAccessToken();
+        if (!token) return { ok: false, error: 'Missing active Supabase session token.' };
+        const res = await fetch('/api/admin/numbers/lock', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(15000),
+        });
+        const data = await parseJsonResponse<{
+          ok?: boolean;
+          numbersLock?: NumbersLockConfig;
+          config?: GlobalBackgroundConfig;
+          error?: string;
+        }>(res);
+        if (!res.ok || !data.ok) {
+          return { ok: false, error: data.error || `Update failed (HTTP ${res.status})` };
+        }
+        if (data.config) {
+          applyGlobalBgPayload(data.config);
+        } else if (data.numbersLock) {
+          applyNumbersLockPayload(data.numbersLock);
+        }
+        showToast(
+          payload.locked
+            ? 'Phone Numbers locked for everyone'
+            : 'Phone Numbers unlocked for buying'
+        );
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Failed to update Phone Number Key Lock',
+        };
+      }
+    },
+    [isOwnerAdmin, getAuthAccessToken, applyGlobalBgPayload, applyNumbersLockPayload, showToast]
+  );
+
   // Preload owner admin data quietly on sign-in (without leaving Home), and clear/lock on non-owner
   useEffect(() => {
     if (isOwnerAdmin && authUser?.id) {
@@ -2186,6 +2316,7 @@ export default function App() {
     setSelectedEmailDetail(null);
     setEmailError(null);
     setAuthUser(null);
+    writeCachedAuthUser(null);
     setWalletBalance(0);
     setReservedBalance(0);
     setModerationLockout(null);
@@ -2233,12 +2364,16 @@ export default function App() {
       }
 
       try {
-        const { data } = await client.auth.getSession();
+        const { data, error } = await client.auth.getSession();
         if (active && data.session?.access_token) {
           void client.realtime.setAuth(data.session.access_token);
         }
         if (active && data.session?.user) {
           setAuthUser(data.session.user);
+          writeCachedAuthUser(data.session.user);
+        } else if (active && !error && !data.session) {
+          setAuthUser(null);
+          writeCachedAuthUser(null);
         }
       } catch {
         // Non-blocking
@@ -2255,6 +2390,7 @@ export default function App() {
         }
         const nextUser = session?.user ?? null;
         setAuthUser(nextUser);
+        writeCachedAuthUser(nextUser);
 
         if (nextUser && (event === 'SIGNED_IN' || event === 'USER_UPDATED')) {
           setAuthModalOpen(false);
@@ -2284,6 +2420,7 @@ export default function App() {
           }
         } else if (event === 'SIGNED_OUT') {
           pendingAuthActionRef.current = null;
+          writeCachedAuthUser(null);
           setWalletBalance(0);
         }
       });
@@ -2808,6 +2945,13 @@ export default function App() {
       unitPriceNgn: number;
       qty: number;
     }): Promise<PrivateNumberOrder[] | null> => {
+      if (numbersLock.locked) {
+        const lockMsg = numbersLock.message || 'Number not available right now.';
+        setAcquireError(lockMsg);
+        showToast(lockMsg);
+        return null;
+      }
+
       const availableBalance = Math.max(0, walletBalance - effectiveReservedBalance);
       const requiredNgn = params.unitPriceNgn * params.qty;
       if (requiredNgn > 0 && availableBalance < requiredNgn) {
@@ -2847,10 +2991,20 @@ export default function App() {
           walletBalance?: number | null;
           reservedBalance?: number;
           balance?: number;
+          locked?: boolean;
           code?: string;
           moderation?: UserModerationLockoutState;
           error?: string;
         }>(res);
+        if (res.status === 503 && data.code === 'NUMBERS_LOCKED') {
+          const lockMsg = data.error || 'Number not available right now.';
+          applyNumbersLockPayload({
+            locked: true,
+            message: lockMsg,
+            updatedAt: new Date().toISOString(),
+          });
+          throw new Error(lockMsg);
+        }
         if (handleModerationHttpFailure(res.status, data)) {
           throw new Error(data.error || 'Access restricted by administrator.');
         }
@@ -2903,7 +3057,17 @@ export default function App() {
         setAcquiring(false);
       }
     },
-    [walletBalance, effectiveReservedBalance, walletUserId, getAuthAccessToken, handleModerationHttpFailure, showToast]
+    [
+      numbersLock.locked,
+      numbersLock.message,
+      walletBalance,
+      effectiveReservedBalance,
+      walletUserId,
+      getAuthAccessToken,
+      applyNumbersLockPayload,
+      handleModerationHttpFailure,
+      showToast,
+    ]
   );
 
   const handleCheckOrder = useCallback(
@@ -2958,6 +3122,12 @@ export default function App() {
   );
 
   const handleAcquireNumbers = useCallback(async () => {
+    if (numbersLock.locked) {
+      const lockMsg = numbersLock.message || 'Number not available right now.';
+      setAcquireError(lockMsg);
+      showToast(lockMsg);
+      return;
+    }
     if (!selectedService || !selectedCountry) return;
     const chosenProvider: NumberProviderId =
       selectedProviderQuote?.provider ||
@@ -2988,7 +3158,7 @@ export default function App() {
     if (acquired?.[0]) {
       void handleCheckOrder(acquired[0].id, acquired[0].provider || 'fivesim', acquired[0].chargeToken);
     }
-  }, [selectedService, selectedCountry, selectedProviderQuote, quantity, acquireNumbersForParams, handleCheckOrder]);
+  }, [numbersLock.locked, numbersLock.message, showToast, selectedService, selectedCountry, selectedProviderQuote, quantity, acquireNumbersForParams, handleCheckOrder]);
 
   const handleCancelOrder = useCallback(
     async (orderId: number, suppressNavigateSetup = false): Promise<boolean> => {
@@ -3100,6 +3270,12 @@ export default function App() {
 
   const handleSwapNumber = useCallback(
     async (order: PrivateNumberOrder) => {
+      if (numbersLock.locked) {
+        const lockMsg = numbersLock.message || 'Number not available right now.';
+        setAcquireError(lockMsg);
+        showToast(lockMsg);
+        return;
+      }
       const isWaiting =
         order.sms.length === 0 && ['PENDING', 'RECEIVED'].includes(order.status);
       if (isWaiting) {
@@ -3136,7 +3312,7 @@ export default function App() {
         void handleCheckOrder(fresh[0].id, fresh[0].provider || 'fivesim', fresh[0].chargeToken);
       }
     },
-    [handleCancelOrder, countries, selectedCountry, acquireNumbersForParams, handleCheckOrder]
+    [numbersLock.locked, numbersLock.message, showToast, handleCancelOrder, countries, selectedCountry, acquireNumbersForParams, handleCheckOrder]
   );
 
   const handleFinishOrder = useCallback(
@@ -3913,7 +4089,7 @@ export default function App() {
   return (
     <div
       data-custom-bg={isCustomBgActive}
-      className={`relative min-h-dvh w-full flex flex-col overflow-x-clip ${
+      className={`relative h-dvh w-full flex flex-col overflow-hidden ${
         isCustomBgActive
           ? 'bg-transparent text-[#FAF6EC]'
           : 'bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC]'
@@ -3928,7 +4104,7 @@ export default function App() {
         onResolvedBackgroundChange={setResolvedActiveBg}
       />
 
-      <div className="relative z-10 flex flex-col flex-1 w-full">
+      <div className="relative z-10 flex flex-1 min-h-0 flex-col w-full overflow-hidden">
         <TopBar
         isAuthenticated={isAuthenticated}
         userEmail={authUser?.email ?? null}
@@ -3982,6 +4158,7 @@ export default function App() {
         activeTab={activeTab}
         activeEmailAddress={activeEmail?.address ?? null}
         walletBalance={walletBalance}
+        numbersLocked={Boolean(numbersLock.locked)}
         isDark={isDark}
         onClose={() => setDrawerOpen(false)}
         onNavigate={(tab) => {
@@ -4025,6 +4202,7 @@ export default function App() {
             handledManualAuthRef.current = false;
           }, 1500);
           setAuthUser(user);
+          writeCachedAuthUser(user);
           setAuthModalOpen(false);
           setAuthActionReason(null);
           showToast(msg);
@@ -4184,7 +4362,7 @@ export default function App() {
       )}
 
       {pendingAppealVerifyToken ? (
-        <main className="mx-auto flex min-h-[78vh] w-full max-w-lg items-center justify-center px-4 py-10">
+        <main className="app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-lg px-4 py-10">
           <div className="w-full rounded-3xl border border-[#D4AF37]/40 bg-white p-6 shadow-2xl space-y-4 dark:bg-[#14120D]">
             <div className="flex items-start gap-3">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#D4AF37]/15 text-[#8A6208] dark:text-[#F5D77A]">
@@ -4298,11 +4476,12 @@ export default function App() {
             </div>
           )}
 
-      <main className="mx-auto flex-1 w-full max-w-7xl px-3 pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] pt-3 sm:px-6 sm:pt-5">
+      <main className="app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-7xl px-3 pb-6 pt-3 sm:px-6 sm:pt-5">
         {activeTab === 'home' && (
           <HomeEmailTab
             emailDomain={emailDomain}
             isOwnerAdmin={isOwnerAdmin}
+            numbersLocked={Boolean(numbersLock.locked)}
             activeEmail={activeEmail}
             savedEmails={savedEmails}
             messages={emailMessages}
@@ -4421,6 +4600,8 @@ export default function App() {
           <SmsTab
             fiveSimConfigured={fiveSimConfigured}
             grizzlyConfigured={grizzlyConfigured}
+            numbersLocked={Boolean(numbersLock.locked)}
+            numbersLockMessage={numbersLock.message}
             services={services}
             selectedService={selectedService}
             servicesLoading={servicesLoading}
@@ -4457,7 +4638,13 @@ export default function App() {
               setSelectedProviderQuote(quote);
               setAcquireError(null);
             }}
-            onSelectLowestDeal={(deal) =>
+            onSelectLowestDeal={(deal) => {
+              if (numbersLock.locked) {
+                const lockMsg = numbersLock.message || 'Number not available right now.';
+                setAcquireError(lockMsg);
+                showToast(lockMsg);
+                return;
+              }
               requireAuth(
                 `Sign in to get a ${deal.serviceName} number (${deal.country})`,
                 () => {
@@ -4470,8 +4657,8 @@ export default function App() {
                   setAcquireError(null);
                   void loadCountriesForService(deal.serviceId, false, deal.slug, deal.provider);
                 }
-              )
-            }
+              );
+            }}
             onRefreshLowestDeals={() => void loadLowestDeals(true)}
             onRefreshCountries={() => {
               if (selectedService) {
@@ -4487,6 +4674,10 @@ export default function App() {
                 void handleAcquireNumbers();
               })
             }
+            onLockedTap={(msg) => {
+              setAcquireError(msg);
+              showToast(msg);
+            }}
             onSelectOrder={(ord) => setSelectedOrderId(ord.id)}
             onCheckOrder={(id) => void handleCheckOrder(id)}
             onCancelOrder={(id) => void handleCancelOrder(id)}
@@ -4636,6 +4827,8 @@ export default function App() {
             onUploadGlobalBgSlot={isOwnerAdmin ? handleUploadGlobalBgSlot : undefined}
             onSaveGlobalBgConfig={isOwnerAdmin ? handleSaveGlobalBgConfig : undefined}
             onDeleteGlobalBgSlot={isOwnerAdmin ? handleDeleteGlobalBgSlot : undefined}
+            numbersLock={numbersLock}
+            onSaveNumbersLock={isOwnerAdmin ? handleSaveNumbersLock : undefined}
             onShowToast={showToast}
           />
         )}
@@ -4644,6 +4837,7 @@ export default function App() {
       <BottomNav
         activeTab={activeTab}
         unreadEmailCount={unreadEmailCount}
+        numbersLocked={Boolean(numbersLock.locked)}
         onChange={(tab) => {
           if (tab === 'profile') {
             setProfileInitialSubTab('account');

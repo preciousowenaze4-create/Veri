@@ -1,4 +1,7 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient, type User as SupabaseUser } from '@supabase/supabase-js';
+
+const SB_PUBLIC_CFG_CACHE_KEY = 'veribox_sb_public_cfg_v1';
+const CACHED_AUTH_USER_KEY = 'veribox_cached_auth_user_v1';
 
 function normalizeSupabaseUrl(raw: string): string {
   const trimmed = raw.trim().replace(/^["']|["']$/g, '').trim();
@@ -10,8 +13,99 @@ function normalizeSupabaseUrl(raw: string): string {
   }
 }
 
+function readCachedPublicConfig(): { url: string; anonKey: string } | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(SB_PUBLIC_CFG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { url?: string; anonKey?: string };
+    const url = normalizeSupabaseUrl(parsed.url || '');
+    const anonKey = (parsed.anonKey || '').trim();
+    if (url && anonKey.length > 5 && !anonKey.startsWith('MY_')) {
+      return { url, anonKey };
+    }
+  } catch {
+    // non-blocking
+  }
+  return null;
+}
+
+function writeCachedPublicConfig(url: string, anonKey: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const cleanUrl = normalizeSupabaseUrl(url);
+    const cleanKey = anonKey.trim();
+    if (!cleanUrl || cleanKey.length <= 5) return;
+    window.localStorage.setItem(
+      SB_PUBLIC_CFG_CACHE_KEY,
+      JSON.stringify({ url: cleanUrl, anonKey: cleanKey })
+    );
+  } catch {
+    // non-blocking
+  }
+}
+
+export function readCachedAuthUser(): SupabaseUser | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const direct = window.localStorage.getItem(CACHED_AUTH_USER_KEY);
+    if (direct) {
+      const parsed = JSON.parse(direct) as SupabaseUser | null;
+      if (parsed && typeof parsed.id === 'string' && parsed.id) {
+        return parsed;
+      }
+    }
+
+    // Fallback: inspect Supabase's own persisted auth token entry (sb-*-auth-token)
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i);
+      if (!key || !key.startsWith('sb-') || !key.endsWith('-auth-token')) continue;
+      const raw = window.localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as {
+        user?: SupabaseUser;
+        currentSession?: { user?: SupabaseUser };
+      };
+      const candidate = parsed?.user || parsed?.currentSession?.user;
+      if (candidate && typeof candidate.id === 'string' && candidate.id) {
+        return candidate;
+      }
+    }
+  } catch {
+    // non-blocking
+  }
+  return null;
+}
+
+export function writeCachedAuthUser(user: SupabaseUser | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (!user || !user.id) {
+      window.localStorage.removeItem(CACHED_AUTH_USER_KEY);
+      return;
+    }
+    const slimUser: SupabaseUser = {
+      id: user.id,
+      app_metadata: user.app_metadata || {},
+      user_metadata: user.user_metadata || {},
+      aud: user.aud || 'authenticated',
+      created_at: user.created_at || new Date().toISOString(),
+      email: user.email,
+      phone: user.phone,
+      role: user.role,
+      updated_at: user.updated_at,
+    };
+    window.localStorage.setItem(CACHED_AUTH_USER_KEY, JSON.stringify(slimUser));
+  } catch {
+    // non-blocking
+  }
+}
+
 const envUrl = normalizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL || '');
 const envAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+const cachedCfg = !(envUrl && envAnonKey.length > 5 && !envAnonKey.startsWith('MY_'))
+  ? readCachedPublicConfig()
+  : null;
 
 function buildClient(url: string, anonKey: string): SupabaseClient {
   return createClient(normalizeSupabaseUrl(url), anonKey, {
@@ -33,7 +127,9 @@ function buildClient(url: string, anonKey: string): SupabaseClient {
 let activeClient: SupabaseClient | null =
   envUrl && envAnonKey.length > 5 && !envAnonKey.startsWith('MY_')
     ? buildClient(envUrl, envAnonKey)
-    : null;
+    : cachedCfg
+      ? buildClient(cachedCfg.url, cachedCfg.anonKey)
+      : null;
 
 export const supabase = activeClient;
 
@@ -55,6 +151,7 @@ export async function ensureSupabaseClient(): Promise<SupabaseClient | null> {
         anonKey?: string | null;
       };
       if (data.configured && data.url && data.anonKey) {
+        writeCachedPublicConfig(data.url, data.anonKey);
         activeClient = buildClient(data.url, data.anonKey);
         return activeClient;
       }

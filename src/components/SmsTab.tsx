@@ -9,6 +9,7 @@ import {
   Copy,
   History,
   Loader2,
+  Lock,
   MessageSquareText,
   Radio,
   RefreshCw,
@@ -37,6 +38,8 @@ import { CountryFlag } from './CountryFlag';
 interface SmsTabProps {
   fiveSimConfigured: boolean;
   grizzlyConfigured: boolean;
+  numbersLocked?: boolean;
+  numbersLockMessage?: string;
   services: NumberServiceOption[];
   selectedService: NumberServiceOption | null;
   servicesLoading: boolean;
@@ -66,6 +69,7 @@ interface SmsTabProps {
   onChangeQuantity: (qty: number) => void;
   onOpenDeposit?: () => void;
   onAcquireNumbers: () => void;
+  onLockedTap?: (message: string) => void;
   onSelectOrder: (order: PrivateNumberOrder) => void;
   onCheckOrder: (orderId: number) => void;
   onCancelOrder: (orderId: number) => void;
@@ -189,6 +193,8 @@ function getProviderLabel(provider?: NumberProviderId): string {
 export function SmsTab({
   fiveSimConfigured,
   grizzlyConfigured,
+  numbersLocked = false,
+  numbersLockMessage = 'Number not available right now.',
   services,
   selectedService,
   servicesLoading,
@@ -218,6 +224,7 @@ export function SmsTab({
   onChangeQuantity,
   onOpenDeposit,
   onAcquireNumbers,
+  onLockedTap,
   onSelectOrder,
   onCheckOrder,
   onCancelOrder,
@@ -236,6 +243,7 @@ export function SmsTab({
   const [showAllDeals, setShowAllDeals] = useState(false);
   const [qtyDropdownOpen, setQtyDropdownOpen] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [localLockNotice, setLocalLockNotice] = useState<string | null>(null);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
     try {
       return localStorage.getItem(SMS_SOUND_PREF_KEY) !== 'false';
@@ -252,6 +260,18 @@ export function SmsTab({
     orderId: null,
     count: 0,
   });
+
+  useEffect(() => {
+    if (!numbersLocked) {
+      setLocalLockNotice(null);
+    }
+  }, [numbersLocked]);
+
+  const notifyNumbersLocked = () => {
+    const msg = numbersLockMessage || 'Number not available right now.';
+    setLocalLockNotice(msg);
+    onLockedTap?.(msg);
+  };
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -425,8 +445,14 @@ export function SmsTab({
         <section className="rounded-3xl border border-[#D4AF37]/30 bg-white p-5 shadow-lg sm:p-6 dark:bg-[#14120D]">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <h1 className="font-display text-xl font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
-                Get a Dedicated Phone Number
+              <h1 className="flex items-center gap-2 font-display text-xl font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+                <span>Get a Dedicated Phone Number</span>
+                {numbersLocked && (
+                  <Lock
+                    aria-label="Locked"
+                    className="h-4 w-4 shrink-0 text-[#D4AF37]"
+                  />
+                )}
               </h1>
               <p className="mt-0.5 text-xs text-[#6E6552] dark:text-[#A89F8C]">
                 {selectedService
@@ -465,9 +491,10 @@ export function SmsTab({
             </div>
           )}
 
-          {acquireError && (
-            <div className="mt-4 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3.5 text-xs font-medium text-rose-700 dark:text-rose-200">
-              {acquireError}
+          {(localLockNotice || acquireError) && (
+            <div className="mt-4 flex items-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3.5 text-xs font-medium text-rose-700 dark:text-rose-200">
+              {numbersLocked && <Lock className="h-4 w-4 shrink-0" />}
+              <span>{localLockNotice || acquireError}</span>
             </div>
           )}
 
@@ -500,7 +527,13 @@ export function SmsTab({
                       <button
                         key={`${deal.serviceId}-${deal.slug}`}
                         type="button"
-                        onClick={() => onSelectLowestDeal(deal)}
+                        onClick={() => {
+                          if (numbersLocked) {
+                            notifyNumbersLocked();
+                            return;
+                          }
+                          onSelectLowestDeal(deal);
+                        }}
                         className="flex items-center justify-between gap-2 rounded-xl border border-[#D4AF37]/25 bg-white px-2.5 py-2 text-left transition-colors hover:border-[#D4AF37] dark:bg-[#14120D]"
                       >
                         <div className="flex min-w-0 items-center gap-2">
@@ -514,9 +547,14 @@ export function SmsTab({
                             </p>
                           </div>
                         </div>
-                        <span className="shrink-0 font-mono text-xs font-extrabold text-emerald-700 tabular-nums dark:text-emerald-300">
-                          {formatPrice(deal.minPrice, deal.currency)}
-                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="font-mono text-xs font-extrabold text-emerald-700 tabular-nums dark:text-emerald-300">
+                            {formatPrice(deal.minPrice, deal.currency)}
+                          </span>
+                          {numbersLocked && (
+                            <Lock className="h-3 w-3 shrink-0 text-[#D4AF37]" />
+                          )}
+                        </div>
                       </button>
                     ))}
                   </div>
@@ -1166,8 +1204,14 @@ export function SmsTab({
                   {/* Buy Button */}
                   <button
                     type="button"
-                    onClick={onAcquireNumbers}
-                    disabled={acquiring || !activeQuote || !activeProviderConfigured}
+                    onClick={() => {
+                      if (numbersLocked) {
+                        notifyNumbersLocked();
+                        return;
+                      }
+                      onAcquireNumbers();
+                    }}
+                    disabled={acquiring || !activeQuote || (!activeProviderConfigured && !numbersLocked)}
                     className="mt-2 inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-[#D4AF37] px-5 py-3 text-sm font-extrabold text-[#0A0906] transition-colors hover:bg-[#E5C150] disabled:opacity-60"
                   >
                     {acquiring ? (
@@ -1179,6 +1223,13 @@ export function SmsTab({
                       </>
                     ) : !activeQuote ? (
                       <span>Select a Provider Option Above</span>
+                    ) : numbersLocked ? (
+                      <>
+                        <Lock className="h-4 w-4 shrink-0" />
+                        <span>
+                          Buy via {activeQuote.name} ({formatPrice(checkoutUnitNgn ? checkoutUnitNgn * quantity : undefined, selectedCountry.currency)})
+                        </span>
+                      </>
                     ) : !activeProviderConfigured ? (
                       <span>
                         {activeQuote.provider === 'grizzly'

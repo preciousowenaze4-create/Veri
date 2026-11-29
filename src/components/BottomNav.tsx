@@ -1,9 +1,10 @@
-import { Home, MailPlus, Phone, Sparkles, User } from 'lucide-react';
+import { Home, Lock, MailPlus, Phone, Sparkles, User } from 'lucide-react';
 import type { TabId } from '../types';
 
 interface BottomNavProps {
   activeTab: TabId;
   unreadEmailCount: number;
+  numbersLocked?: boolean;
   onChange: (tab: TabId) => void;
 }
 
@@ -18,12 +19,13 @@ const NAV_ITEMS: Array<{ id: TabId; label: string; Icon: typeof Home }> = [
 export function BottomNav({
   activeTab,
   unreadEmailCount,
+  numbersLocked = false,
   onChange,
 }: BottomNavProps) {
   return (
     <nav
       aria-label="Primary bottom navigation"
-      className="fixed bottom-0 left-0 right-0 z-40 border-t border-[#D4AF37]/25 bg-[#FAF7F0]/85 backdrop-blur-md pb-safe dark:border-[#D4AF37]/25 dark:bg-[#0A0906]/80"
+      className="relative z-40 shrink-0 border-t border-[#D4AF37]/25 bg-[#FAF7F0]/85 backdrop-blur-md pb-safe dark:border-[#D4AF37]/25 dark:bg-[#0A0906]/80"
     >
       <div className="mx-auto grid h-16 w-full max-w-3xl grid-cols-5 items-center px-1 sm:px-2">
         {NAV_ITEMS.map(({ id, label, Icon }) => {
@@ -45,6 +47,13 @@ export function BottomNav({
               )}
               <div className="relative flex items-center justify-center">
                 <Icon className="h-5 w-5" strokeWidth={isActive ? 2.4 : 1.9} />
+                {id === 'numbers' && numbersLocked && (
+                  <Lock
+                    aria-label="Numbers locked"
+                    className=" -right-2.5 -top-1.5 absolute h-3 w-3 text-[#9A6F09] dark:text-[#F5D77A]"
+                    strokeWidth={2.5}
+                  />
+                )}
                 {id === 'home' && unreadEmailCount > 0 && (
                   <span className="ml-1 font-mono text-[10px] font-bold text-[#9A6F09] dark:text-[#F5D77A]">
                     {unreadEmailCount}

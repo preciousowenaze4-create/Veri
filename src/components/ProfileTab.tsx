@@ -18,6 +18,7 @@ import {
   Eye,
   KeyRound,
   Loader2,
+  Lock,
   LogOut,
   Mail,
   MailPlus,
@@ -52,6 +53,7 @@ import type {
   AdminTransferRecord,
   CopiedOtpRecord,
   GlobalBackgroundConfig,
+  NumbersLockConfig,
   PhoneNumberEntry,
   StrictBanEntry,
   TempEmailAccount,
@@ -95,6 +97,11 @@ interface ProfileTabProps {
     resetRelay?: boolean;
   }) => Promise<{ ok: boolean; error?: string }>;
   onDeleteGlobalBgSlot?: (slot: 0 | 1 | 2) => Promise<{ ok: boolean; error?: string }>;
+  numbersLock?: NumbersLockConfig | null;
+  onSaveNumbersLock?: (payload: {
+    locked: boolean;
+    message?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onShowToast?: (msg: string) => void;
   activeEmail: TempEmailAccount | null;
   savedEmails: TempEmailAccount[];
@@ -280,6 +287,8 @@ export function ProfileTab({
   onUploadGlobalBgSlot,
   onSaveGlobalBgConfig,
   onDeleteGlobalBgSlot,
+  numbersLock = null,
+  onSaveNumbersLock,
   onShowToast,
 }: ProfileTabProps) {
   const [subTab, setSubTab] = useState<ProfileSubTab>(
@@ -293,6 +302,11 @@ export function ProfileTab({
   const [deletingGlobalSlot, setDeletingGlobalSlot] = useState<0 | 1 | 2 | null>(null);
   const [savingGlobalBgConfig, setSavingGlobalBgConfig] = useState<boolean>(false);
   const [globalBgFeedback, setGlobalBgFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [savingNumbersLock, setSavingNumbersLock] = useState<boolean>(false);
+  const [numbersLockFeedback, setNumbersLockFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
   } | null>(null);
@@ -1891,6 +1905,89 @@ export function ProfileTab({
                   }`}
                 >
                   {globalBgFeedback.text}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 00b. Owner Virtual Phone Number Key Lock Control */}
+          {onSaveNumbersLock && (
+            <section
+              id="owner-numbers-lock-section"
+              className="rounded-2xl border border-[#D4AF37]/45 bg-white p-5 sm:p-6 space-y-4 dark:bg-[#14120D]"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0 flex-1">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#D4AF37] text-[#0A0906]">
+                    <Lock className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <h2 className="font-display text-base font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+                      Phone Number Key Lock
+                    </h2>
+                    <p className="text-xs leading-relaxed text-[#6E6552] dark:text-[#A89F8C]">
+                      Turn ON to put a key lock on Virtual Phone Numbers while your upstream balance is empty. Everyone still sees the Numbers face &amp; prices, and tapping to buy says &ldquo;{numbersLock?.message || 'Number not available right now.'}&rdquo;. Turn OFF anytime to reopen buying instantly.
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(numbersLock?.locked)}
+                  disabled={savingNumbersLock}
+                  onClick={async () => {
+                    setNumbersLockFeedback(null);
+                    setSavingNumbersLock(true);
+                    const nextLocked = !numbersLock?.locked;
+                    const res = await onSaveNumbersLock({
+                      locked: nextLocked,
+                      message: numbersLock?.message || 'Number not available right now.',
+                    });
+                    setSavingNumbersLock(false);
+                    if (res.ok) {
+                      setNumbersLockFeedback({
+                        type: 'success',
+                        text: nextLocked
+                          ? 'Key Lock turned ON — Virtual Phone Numbers now show locked across all users.'
+                          : 'Key Lock turned OFF — Users can buy Virtual Phone Numbers again.',
+                      });
+                    } else {
+                      setNumbersLockFeedback({
+                        type: 'error',
+                        text: res.error || 'Could not update Phone Number Key Lock',
+                      });
+                    }
+                  }}
+                  className="inline-flex min-h-[44px] items-center gap-3 rounded-2xl border border-[#D4AF37]/35 bg-[#FAF7F0] px-4 py-2 text-xs font-extrabold text-[#1A160D] hover:bg-[#D4AF37]/10 disabled:opacity-60 cursor-pointer shrink-0 dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
+                >
+                  <span>
+                    {numbersLock?.locked ? 'Key Locked (ON)' : 'Unlocked (OFF)'}
+                  </span>
+                  <span
+                    className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
+                      numbersLock?.locked ? 'bg-amber-500' : 'bg-[#6E6552]/40 dark:bg-[#2A2418]'
+                    }`}
+                  >
+                    <span
+                      data-keep-solid="true"
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                        numbersLock?.locked ? 'translate-x-6' : 'translate-x-1'
+                      }`}
+                    />
+                  </span>
+                </button>
+              </div>
+
+              {numbersLockFeedback && (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+                    numbersLockFeedback.type === 'success'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-200'
+                  }`}
+                >
+                  {numbersLockFeedback.text}
                 </div>
               )}
             </section>

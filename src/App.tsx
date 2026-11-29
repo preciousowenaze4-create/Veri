@@ -31,6 +31,7 @@ import {
 } from './components/RealtimeNotificationCenter';
 import { SmsTab } from './components/SmsTab';
 import { TopBar } from './components/TopBar';
+import { WallpaperSubscriptionModal } from './components/WallpaperSubscriptionModal';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   ensurePushSubscription,
@@ -68,6 +69,8 @@ import type {
   TempEmailAccount,
   UserModerationAction,
   UserModerationLockoutState,
+  WallpaperPlanTier,
+  WallpaperSubscriptionState,
   WalletTransferRecord,
 } from './types';
 import { parseJsonResponse } from './utils/apiFetch';
@@ -100,6 +103,8 @@ const STORAGE_KEYS = {
   walletUserId: 'veribox_wallet_user_id_v2',
   creditedRefs: 'veribox_credited_refs_v2',
   pendingRef: 'veribox_pending_paystack_ref',
+  pendingWallpaperRef: 'veribox_pending_wallpaper_ref',
+  wallpaperSubCache: 'veribox_wallpaper_sub_v1',
   dailyGenerateQuota: 'veribox_daily_generate_quota_v1',
   globalBgCache: 'veribox_global_bg_cache_v1',
   numbersLockCache: 'veribox_numbers_lock_cache_v1',
@@ -317,8 +322,21 @@ export default function App() {
   const dismissedAlertSignatureRef = useRef<string>('');
 
   const [customBackground, setCustomBackground] = useState<CustomBackgroundState | null>(() =>
-    readSyncLegacyCustomBackground()
+    readSyncLegacyCustomBackground(walletUserId)
   );
+  const [wallpaperSub, setWallpaperSub] = useState<WallpaperSubscriptionState | null>(() =>
+    readStorage<WallpaperSubscriptionState | null>(
+      `${STORAGE_KEYS.wallpaperSubCache}:${walletUserId}`,
+      null
+    )
+  );
+  const [wallpaperExpiryNowMs, setWallpaperExpiryNowMs] = useState<number>(() => Date.now());
+  const [wallpaperModalOpen, setWallpaperModalOpen] = useState<boolean>(false);
+  const [wallpaperModalInitialTier, setWallpaperModalInitialTier] =
+    useState<WallpaperPlanTier>('pro');
+  const [wallpaperPickerRequestToken, setWallpaperPickerRequestToken] = useState<number>(0);
+  const pendingPickerAfterPayRef = useRef<boolean>(false);
+
   const [globalBgConfig, setGlobalBgConfig] = useState<GlobalBackgroundConfig | null>(() =>
     readStorage<GlobalBackgroundConfig | null>(STORAGE_KEYS.globalBgCache, null)
   );
@@ -369,9 +387,12 @@ export default function App() {
     }
   }, []);
 
+  // Load strict per-user custom wallpaper whenever walletUserId switches (never leak across users!)
   useEffect(() => {
     let cancelled = false;
-    void loadStoredCustomBackground().then((loaded) => {
+    handleSaveCustomBackground(readSyncLegacyCustomBackground(walletUserId));
+
+    void loadStoredCustomBackground(walletUserId).then((loaded) => {
       if (cancelled) {
         if (loaded?.isObjectUrl) {
           try {
@@ -382,9 +403,7 @@ export default function App() {
         }
         return;
       }
-      if (loaded) {
-        handleSaveCustomBackground(loaded);
-      }
+      handleSaveCustomBackground(loaded);
     });
     return () => {
       cancelled = true;
@@ -398,7 +417,14 @@ export default function App() {
         activeBgObjectUrlRef.current = null;
       }
     };
-  }, [handleSaveCustomBackground]);
+  }, [walletUserId, handleSaveCustomBackground]);
+
+  const isWallpaperPaidActive = Boolean(
+    isOwnerAdmin ||
+      (wallpaperSub?.active &&
+        wallpaperSub.subscription?.expiresAt &&
+        Date.parse(wallpaperSub.subscription.expiresAt) > wallpaperExpiryNowMs)
+  );
 
   const applyNumbersLockPayload = useCallback((lockCfg: NumbersLockConfig | null | undefined) => {
     if (!lockCfg || typeof lockCfg.locked !== 'boolean') return;
@@ -2516,6 +2542,137 @@ export default function App() {
     [walletUserId, getAuthAccessToken, showToast, fetchUserTransfers]
   );
 
+  const applyWallpaperSubPayload = useCallback(
+    (nextState: WallpaperSubscriptionState | null) => {
+      if (!nextState) return;
+      const expiresMs = nextState.subscription?.expiresAt
+        ? Date.parse(nextState.subscription.expiresAt)
+        : 0;
+      const now = Date.now();
+      const computedExpired = Boolean(
+        nextState.subscription && (!Number.isFinite(expiresMs) || expiresMs <= now)
+      );
+      const computedActive = Boolean(
+        nextState.subscription && Number.isFinite(expiresMs) && expiresMs > now
+      );
+      const normalized: WallpaperSubscriptionState = {
+        ...nextState,
+        active: nextState.active && computedActive,
+        expired: Boolean(nextState.expired || computedExpired),
+      };
+      setWallpaperSub(normalized);
+      setWallpaperExpiryNowMs(now);
+      try {
+        localStorage.setItem(
+          `${STORAGE_KEYS.wallpaperSubCache}:${walletUserId}`,
+          JSON.stringify(normalized)
+        );
+      } catch {
+        // Non-blocking
+      }
+    },
+    [walletUserId]
+  );
+
+  const syncWallpaperSubscription = useCallback(async () => {
+    try {
+      const sbToken = await getAuthAccessToken();
+      const headers: Record<string, string> = {};
+      if (sbToken) {
+        headers.Authorization = `Bearer ${sbToken}`;
+      }
+      const res = await fetch('/api/wallpaper/subscription', {
+        headers,
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = await parseJsonResponse<WallpaperSubscriptionState>(res);
+      applyWallpaperSubPayload(data);
+    } catch {
+      // Non-blocking fallback to cached status
+    }
+  }, [getAuthAccessToken, applyWallpaperSubPayload]);
+
+  const verifyWallpaperReference = useCallback(
+    async (reference: string) => {
+      if (!reference) return;
+      try {
+        const sbToken = await getAuthAccessToken();
+        const headers: Record<string, string> = {};
+        if (sbToken) {
+          headers.Authorization = `Bearer ${sbToken}`;
+        }
+        const res = await fetch(
+          `/api/wallpaper/verify/${encodeURIComponent(reference)}`,
+          { headers, cache: 'no-store' }
+        );
+        const data = await parseJsonResponse<
+          WallpaperSubscriptionState & {
+            ok?: boolean;
+            success?: boolean;
+            alreadyProcessed?: boolean;
+            error?: string;
+          }
+        >(res);
+
+        if (res.ok && (data.ok || data.success)) {
+          try {
+            localStorage.removeItem(STORAGE_KEYS.pendingWallpaperRef);
+          } catch {
+            // Non-blocking
+          }
+          applyWallpaperSubPayload(data);
+          if (!data.alreadyProcessed) {
+            showToast('Wallpaper Pass activated! You can now upload your background.');
+          }
+          setActiveTab('profile');
+          setProfileInitialSubTab('account');
+          setWallpaperPickerRequestToken((prev) => prev + 1);
+        }
+      } catch {
+        // Retry on next focus if transient
+      }
+    },
+    [getAuthAccessToken, applyWallpaperSubPayload, showToast]
+  );
+
+  // Real-time Wallpaper Pass sync + exact expiry countdown fallback to Owner Global Background
+  useEffect(() => {
+    const cached = readStorage<WallpaperSubscriptionState | null>(
+      `${STORAGE_KEYS.wallpaperSubCache}:${walletUserId}`,
+      null
+    );
+    setWallpaperSub(cached);
+    setWallpaperExpiryNowMs(Date.now());
+    void syncWallpaperSubscription();
+  }, [walletUserId, syncWallpaperSubscription]);
+
+  useEffect(() => {
+    const expiresIso = wallpaperSub?.subscription?.expiresAt;
+    if (!expiresIso) return;
+    const expiresMs = Date.parse(expiresIso);
+    if (!Number.isFinite(expiresMs)) return;
+
+    const remainingMs = expiresMs - Date.now();
+    if (remainingMs <= 0) {
+      setWallpaperExpiryNowMs(Date.now());
+      if (wallpaperSub?.active) {
+        setWallpaperSub((prev) =>
+          prev ? { ...prev, active: false, expired: true } : prev
+        );
+      }
+      return;
+    }
+
+    const waitMs = Math.min(remainingMs + 150, 2_147_000_000);
+    const timeoutId = window.setTimeout(() => {
+      setWallpaperExpiryNowMs(Date.now());
+      void syncWallpaperSubscription();
+    }, waitMs);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [wallpaperSub?.subscription?.expiresAt, wallpaperSub?.active, syncWallpaperSubscription]);
+
   // Sync wallet balance & user's own transfer history from server/Supabase + subscribe to Supabase Realtime & lightweight 6s polling when signed in
   useEffect(() => {
     if (!authUser) {
@@ -2597,7 +2754,17 @@ export default function App() {
 
     const params = new URLSearchParams(window.location.search);
     const urlReference = params.get('reference') || params.get('trxref');
-    if (urlReference) {
+    const isWallpaperVerify = params.get('wallpaper_verify') === '1';
+
+    if (urlReference && isWallpaperVerify) {
+      void verifyWallpaperReference(urlReference).finally(() => {
+        const clean = new URL(window.location.href);
+        clean.searchParams.delete('wallpaper_verify');
+        clean.searchParams.delete('reference');
+        clean.searchParams.delete('trxref');
+        window.history.replaceState({}, document.title, `${clean.pathname}${clean.search}`);
+      });
+    } else if (urlReference) {
       void verifyDepositReference(urlReference).finally(() => {
         const clean = new URL(window.location.href);
         clean.searchParams.delete('payment_verify');
@@ -2607,6 +2774,10 @@ export default function App() {
       });
     } else {
       try {
+        const pendingWallpaperRef = localStorage.getItem(STORAGE_KEYS.pendingWallpaperRef);
+        if (pendingWallpaperRef) {
+          void verifyWallpaperReference(pendingWallpaperRef);
+        }
         const pendingRef = localStorage.getItem(STORAGE_KEYS.pendingRef);
         if (pendingRef) {
           void verifyDepositReference(pendingRef);
@@ -2618,7 +2789,12 @@ export default function App() {
 
     const handleResume = () => {
       void syncServerWalletBalance();
+      void syncWallpaperSubscription();
       try {
+        const pendingWallpaperRef = localStorage.getItem(STORAGE_KEYS.pendingWallpaperRef);
+        if (pendingWallpaperRef) {
+          void verifyWallpaperReference(pendingWallpaperRef);
+        }
         const pendingRef = localStorage.getItem(STORAGE_KEYS.pendingRef);
         if (pendingRef) {
           void verifyDepositReference(pendingRef);
@@ -2630,7 +2806,13 @@ export default function App() {
 
     window.addEventListener('focus', handleResume);
     return () => window.removeEventListener('focus', handleResume);
-  }, [authHydrated, verifyDepositReference, syncServerWalletBalance]);
+  }, [
+    authHydrated,
+    verifyDepositReference,
+    verifyWallpaperReference,
+    syncServerWalletBalance,
+    syncWallpaperSubscription,
+  ]);
 
   const handleCopyText = useCallback(
     async (
@@ -4077,16 +4259,22 @@ export default function App() {
   }, [autoRefresh, activeTab, activeEmail, refreshEmailInbox]);
 
   const unreadEmailCount = emailMessages.filter((m) => !m.seen).length;
+  const personalHasVisibleMedia = Boolean(
+    customBackground &&
+      (isOwnerAdmin || isWallpaperPaidActive) &&
+      bgSourcePreference !== 'owner'
+  );
   const ownerBroadcastHasMedia = Boolean(
     globalBgConfig?.enabled &&
       globalBgConfig.slots.some(Boolean) &&
-      bgSourcePreference !== 'personal'
+      !personalHasVisibleMedia
   );
   const isCustomBgActive = Boolean(
-    resolvedActiveBg || customBackground || ownerBroadcastHasMedia
+    resolvedActiveBg || personalHasVisibleMedia || ownerBroadcastHasMedia
   );
 
   return (
+    <>
     <div
       data-custom-bg={isCustomBgActive}
       className={`relative h-dvh w-full flex flex-col overflow-hidden ${
@@ -4095,11 +4283,12 @@ export default function App() {
           : 'bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC]'
       }`}
     >
-      {/* Full-Screen Zero-Blink Background Layer (Owner 20-Min Relay or Personal Media) */}
+      {/* Full-Screen Zero-Blink Background Layer (Paid Personal Media or Owner 20-Min Relay) */}
       <BackgroundLayer
         globalConfig={globalBgConfig}
         serverTimeOffsetMs={globalBgServerOffsetMs}
         personalBackground={customBackground}
+        personalAllowed={Boolean(isOwnerAdmin || isWallpaperPaidActive)}
         preference={bgSourcePreference}
         onResolvedBackgroundChange={setResolvedActiveBg}
       />
@@ -4829,6 +5018,16 @@ export default function App() {
             onDeleteGlobalBgSlot={isOwnerAdmin ? handleDeleteGlobalBgSlot : undefined}
             numbersLock={numbersLock}
             onSaveNumbersLock={isOwnerAdmin ? handleSaveNumbersLock : undefined}
+            walletUserId={walletUserId}
+            wallpaperSub={wallpaperSub}
+            isWallpaperPaidActive={isWallpaperPaidActive}
+            wallpaperPickerRequestToken={wallpaperPickerRequestToken}
+            onOpenWallpaperPaywall={(opts) => {
+              setWallpaperModalInitialTier(opts?.initialPlanTier || 'pro');
+              pendingPickerAfterPayRef.current = Boolean(opts?.openPickerAfterPay);
+              void syncWallpaperSubscription();
+              setWallpaperModalOpen(true);
+            }}
             onShowToast={showToast}
           />
         )}
@@ -4858,5 +5057,44 @@ export default function App() {
       )}
       </div>
     </div>
+
+    <WallpaperSubscriptionModal
+      open={wallpaperModalOpen}
+      isAuthenticated={isAuthenticated}
+      walletBalance={walletBalance}
+      subscriptionState={wallpaperSub}
+      initialPlanTier={wallpaperModalInitialTier}
+      expiredNotice={Boolean(wallpaperSub?.expired)}
+      onClose={() => {
+        pendingPickerAfterPayRef.current = false;
+        setWallpaperModalOpen(false);
+      }}
+      onRequireAuth={(reason, resumeAfterAuth) => {
+        setWallpaperModalOpen(false);
+        requireAuth(reason, () => {
+          resumeAfterAuth();
+          setWallpaperModalOpen(true);
+        });
+      }}
+      onOpenTopUp={() => {
+        setWallpaperModalOpen(false);
+        requireAuth('Sign in to fund your Naira wallet', () => setDepositModalOpen(true));
+      }}
+      onSubscriptionActivated={(nextState, newWalletBalance, openPickerImmediately) => {
+        applyWallpaperSubPayload(nextState);
+        if (typeof newWalletBalance === 'number') {
+          setWalletBalance(newWalletBalance);
+        }
+        void fetchUserTransfers();
+        setWallpaperModalOpen(false);
+        const shouldOpenPicker = openPickerImmediately || pendingPickerAfterPayRef.current;
+        pendingPickerAfterPayRef.current = false;
+        if (shouldOpenPicker) {
+          setWallpaperPickerRequestToken((prev) => prev + 1);
+        }
+      }}
+      onShowToast={showToast}
+    />
+    </>
   );
 }

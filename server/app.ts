@@ -3376,6 +3376,309 @@ export function createApiApp() {
     globalBgEmitter.emit('numbers_lock', numbersLockConfig);
     globalBgEmitter.emit('update', getPublicGlobalBgConfig());
   }
+
+  type ServerWallpaperPlanTier = 'standard' | 'pro';
+  type ServerWallpaperBillingPeriod = 'monthly' | '5months' | 'yearly' | '2years';
+  type ServerWallpaperBonusChoice = 'bonus_time' | 'hd_swaps';
+
+  interface ServerWallpaperPlanQuote {
+    planTier: ServerWallpaperPlanTier;
+    planLabel: string;
+    billingPeriod: ServerWallpaperBillingPeriod;
+    periodLabel: string;
+    periodShortLabel: string;
+    bonusChoice: ServerWallpaperBonusChoice;
+    baseMonths: number;
+    durationDays: number;
+    bonusDays: number;
+    totalDays: number;
+    amountNgn: number;
+    originalAmountNgn: number;
+    discountPercent: number;
+    perMonthNgn: number;
+    allowsVideo: boolean;
+  }
+
+  interface ServerWallpaperSubscription {
+    userId: string;
+    email: string | null;
+    planTier: ServerWallpaperPlanTier;
+    billingPeriod: ServerWallpaperBillingPeriod;
+    bonusChoice: ServerWallpaperBonusChoice;
+    amountNgn: number;
+    startedAt: string;
+    expiresAt: string;
+    durationDays: number;
+    bonusDays: number;
+    paymentMethod: 'wallet' | 'paystack';
+    reference: string;
+    updatedAt: string;
+  }
+
+  const wallpaperSubscriptionsMap = new Map<string, ServerWallpaperSubscription>();
+  const processedWallpaperRefs = new Set<string>();
+
+  function loadInitialWallpaperSubscriptions(): void {
+    try {
+      const cfgPath = path.join(getMediaStorageDir(), 'wallpaper-subscriptions.json');
+      if (!fs.existsSync(cfgPath)) return;
+      const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<
+        string,
+        ServerWallpaperSubscription
+      >;
+      if (!raw || typeof raw !== 'object') return;
+      for (const [uid, record] of Object.entries(raw)) {
+        if (uid && record && record.expiresAt) {
+          wallpaperSubscriptionsMap.set(uid, record);
+          if (record.reference) processedWallpaperRefs.add(record.reference);
+        }
+      }
+    } catch {
+      // ignore corrupt/non-existent local store
+    }
+  }
+  loadInitialWallpaperSubscriptions();
+
+  function getWallpaperPlanQuote(
+    rawPlanTier: unknown,
+    rawBillingPeriod: unknown,
+    rawBonusChoice: unknown
+  ): ServerWallpaperPlanQuote {
+    const planTier: ServerWallpaperPlanTier = rawPlanTier === 'pro' ? 'pro' : 'standard';
+    const billingPeriod: ServerWallpaperBillingPeriod =
+      rawBillingPeriod === '5months' ||
+      rawBillingPeriod === 'yearly' ||
+      rawBillingPeriod === '2years'
+        ? rawBillingPeriod
+        : 'monthly';
+    const bonusChoice: ServerWallpaperBonusChoice =
+      rawBonusChoice === 'hd_swaps' ? 'hd_swaps' : 'bonus_time';
+
+    const periodMeta: Record<
+      ServerWallpaperBillingPeriod,
+      {
+        label: string;
+        shortLabel: string;
+        months: number;
+        days: number;
+        bonusDaysStandard: number;
+        bonusDaysPro: number;
+        standardPrice: number;
+        standardOriginal: number;
+        proPrice: number;
+        proOriginal: number;
+      }
+    > = {
+      monthly: {
+        label: 'Monthly',
+        shortLabel: '1 month',
+        months: 1,
+        days: 30,
+        bonusDaysStandard: 5,
+        bonusDaysPro: 7,
+        standardPrice: 400,
+        standardOriginal: 800,
+        proPrice: 700,
+        proOriginal: 1400,
+      },
+      '5months': {
+        label: '5 Months',
+        shortLabel: '5 months',
+        months: 5,
+        days: 150,
+        bonusDaysStandard: 20,
+        bonusDaysPro: 30,
+        standardPrice: 1500,
+        standardOriginal: 3500,
+        proPrice: 2500,
+        proOriginal: 6000,
+      },
+      yearly: {
+        label: 'Yearly',
+        shortLabel: '1 year',
+        months: 12,
+        days: 365,
+        bonusDaysStandard: 45,
+        bonusDaysPro: 60,
+        standardPrice: 3000,
+        standardOriginal: 7500,
+        proPrice: 5000,
+        proOriginal: 12500,
+      },
+      '2years': {
+        label: '2 Years',
+        shortLabel: '2 years',
+        months: 24,
+        days: 730,
+        bonusDaysStandard: 90,
+        bonusDaysPro: 120,
+        standardPrice: 5000,
+        standardOriginal: 14000,
+        proPrice: 8500,
+        proOriginal: 24000,
+      },
+    };
+
+    const meta = periodMeta[billingPeriod];
+    const amountNgn = planTier === 'pro' ? meta.proPrice : meta.standardPrice;
+    const originalAmountNgn = planTier === 'pro' ? meta.proOriginal : meta.standardOriginal;
+    const bonusDays =
+      bonusChoice === 'bonus_time'
+        ? planTier === 'pro'
+          ? meta.bonusDaysPro
+          : meta.bonusDaysStandard
+        : 0;
+    const totalDays = meta.days + bonusDays;
+    const discountPercent = Math.max(
+      10,
+      Math.round(((originalAmountNgn - amountNgn) / originalAmountNgn) * 100)
+    );
+    const effectiveMonths = Math.max(1, meta.months + bonusDays / 30);
+    const perMonthNgn = Math.max(100, Math.round(amountNgn / effectiveMonths));
+
+    return {
+      planTier,
+      planLabel: planTier === 'pro' ? 'Video + Picture' : 'Picture Pass',
+      billingPeriod,
+      periodLabel: meta.label,
+      periodShortLabel: meta.shortLabel,
+      bonusChoice,
+      baseMonths: meta.months,
+      durationDays: meta.days,
+      bonusDays,
+      totalDays,
+      amountNgn,
+      originalAmountNgn,
+      discountPercent,
+      perMonthNgn,
+      allowsVideo: planTier === 'pro',
+    };
+  }
+
+  function getAllWallpaperPlanQuotes(): ServerWallpaperPlanQuote[] {
+    const tiers: ServerWallpaperPlanTier[] = ['standard', 'pro'];
+    const periods: ServerWallpaperBillingPeriod[] = ['monthly', '5months', 'yearly', '2years'];
+    const bonuses: ServerWallpaperBonusChoice[] = ['bonus_time', 'hd_swaps'];
+    const list: ServerWallpaperPlanQuote[] = [];
+    for (const t of tiers) {
+      for (const p of periods) {
+        for (const b of bonuses) {
+          list.push(getWallpaperPlanQuote(t, p, b));
+        }
+      }
+    }
+    return list;
+  }
+
+  async function persistWallpaperSubscription(
+    sub: ServerWallpaperSubscription
+  ): Promise<void> {
+    wallpaperSubscriptionsMap.set(sub.userId, sub);
+    if (sub.reference) processedWallpaperRefs.add(sub.reference);
+
+    try {
+      const cfgPath = path.join(getMediaStorageDir(), 'wallpaper-subscriptions.json');
+      const obj = Object.fromEntries(wallpaperSubscriptionsMap.entries());
+      fs.writeFileSync(cfgPath, JSON.stringify(obj, null, 2), 'utf8');
+    } catch {
+      // non-blocking
+    }
+
+    const sb = getSupabaseServerClient();
+    if (sb) {
+      try {
+        await sb.from('user_moderation').upsert(
+          {
+            user_id: `wallpaper_sub:${sub.userId}`,
+            email: sub.email,
+            status: 'meta',
+            reason: JSON.stringify(sub),
+            updated_by: sub.email || sub.userId,
+            updated_at: sub.updatedAt,
+          },
+          { onConflict: 'user_id' }
+        );
+      } catch {
+        // non-blocking
+      }
+    }
+  }
+
+  async function activateOrExtendWallpaperSubscription(params: {
+    userId: string;
+    email?: string | null;
+    planTier: ServerWallpaperPlanTier;
+    billingPeriod: ServerWallpaperBillingPeriod;
+    bonusChoice: ServerWallpaperBonusChoice;
+    paymentMethod: 'wallet' | 'paystack';
+    reference: string;
+  }): Promise<{ alreadyProcessed: boolean; subscription: ServerWallpaperSubscription }> {
+    const userId = params.userId.trim();
+    const existing = wallpaperSubscriptionsMap.get(userId) || null;
+    if (params.reference && processedWallpaperRefs.has(params.reference) && existing) {
+      return { alreadyProcessed: true, subscription: existing };
+    }
+
+    const quote = getWallpaperPlanQuote(
+      params.planTier,
+      params.billingPeriod,
+      params.bonusChoice
+    );
+    const nowMs = Date.now();
+    const existingExpiresMs = existing?.expiresAt ? Date.parse(existing.expiresAt) : 0;
+    const isCurrentlyActive = Number.isFinite(existingExpiresMs) && existingExpiresMs > nowMs;
+    const baseStartMs = isCurrentlyActive ? existingExpiresMs : nowMs;
+    const totalMs = quote.totalDays * 86_400_000;
+    const nextExpiresMs = baseStartMs + totalMs;
+    const nowIso = new Date(nowMs).toISOString();
+
+    const upgradedTier: ServerWallpaperPlanTier =
+      isCurrentlyActive && existing?.planTier === 'pro' ? 'pro' : quote.planTier;
+
+    const record: ServerWallpaperSubscription = {
+      userId,
+      email: params.email ? params.email.trim().toLowerCase() : existing?.email ?? null,
+      planTier: upgradedTier,
+      billingPeriod: quote.billingPeriod,
+      bonusChoice: quote.bonusChoice,
+      amountNgn: quote.amountNgn,
+      startedAt: isCurrentlyActive && existing?.startedAt ? existing.startedAt : nowIso,
+      expiresAt: new Date(nextExpiresMs).toISOString(),
+      durationDays: quote.durationDays,
+      bonusDays: quote.bonusDays,
+      paymentMethod: params.paymentMethod,
+      reference: params.reference,
+      updatedAt: nowIso,
+    };
+
+    await persistWallpaperSubscription(record);
+    return { alreadyProcessed: false, subscription: record };
+  }
+
+  function buildWallpaperStatusResponse(
+    userId: string | null,
+    email: string | null
+  ) {
+    const serverNow = Date.now();
+    const isOwnerBypass = Boolean(
+      email && email.trim().toLowerCase() === OWNER_ADMIN_EMAIL
+    );
+    const sub = userId ? wallpaperSubscriptionsMap.get(userId) || null : null;
+    const expiresMs = sub?.expiresAt ? Date.parse(sub.expiresAt) : 0;
+    const active = Boolean(sub && Number.isFinite(expiresMs) && expiresMs > serverNow);
+    const expired = Boolean(sub && (!Number.isFinite(expiresMs) || expiresMs <= serverNow));
+    return {
+      active,
+      expired,
+      isOwnerBypass,
+      userId,
+      subscription: sub,
+      serverNow,
+      paystackConfigured: Boolean(getPaystackSecretKey()),
+      plans: getAllWallpaperPlanQuotes(),
+    };
+  }
+
   interface PushSubscriptionRecord {
     id: string;
     endpoint: string;
@@ -4114,6 +4417,30 @@ export function createApiApp() {
             const parsed = JSON.parse(reason) as PushSubscriptionRecord;
             if (parsed?.id && parsed?.endpoint && parsed?.keys?.p256dh && parsed?.keys?.auth) {
               pushSubscriptionsMap.set(parsed.id, parsed);
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+
+        if (uid.startsWith('wallpaper_sub:') && reason) {
+          try {
+            const parsed = JSON.parse(reason) as ServerWallpaperSubscription;
+            const targetUserId = (parsed?.userId || uid.slice(14)).trim();
+            if (targetUserId && parsed?.expiresAt) {
+              const prev = wallpaperSubscriptionsMap.get(targetUserId);
+              const prevUpdated = prev?.updatedAt ? Date.parse(prev.updatedAt) : 0;
+              const nextUpdated = parsed.updatedAt ? Date.parse(parsed.updatedAt) : 0;
+              if (!prev || nextUpdated >= prevUpdated) {
+                wallpaperSubscriptionsMap.set(targetUserId, {
+                  ...parsed,
+                  userId: targetUserId,
+                });
+              }
+              if (parsed.reference) {
+                processedWallpaperRefs.add(parsed.reference);
+              }
             }
           } catch {
             // ignore
@@ -9666,6 +9993,296 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     });
   });
 
+  // Wallpaper Pass: Read caller's subscription state + live affordable Naira plan quotes
+  app.get('/api/wallpaper/subscription', async (req, res) => {
+    await hydrateModerationFromDb(false);
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    const caller = await getVerifiedSupabaseBearerUser(req);
+    res.json(buildWallpaperStatusResponse(caller?.id ?? null, caller?.email ?? null));
+  });
+
+  // Wallpaper Pass: Pay directly from VeriBox Wallet Balance (server-authoritative pricing & atomic debit)
+  app.post('/api/wallpaper/subscribe', async (req, res) => {
+    const modCaller = await assertCallerNotModerated(req, res);
+    if (!modCaller) return;
+    const caller = await getVerifiedSupabaseBearerUser(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in first to unlock your personal Wallpaper Pass.' });
+      return;
+    }
+
+    await hydrateModerationFromDb(false);
+
+    const quote = getWallpaperPlanQuote(
+      req.body?.planTier,
+      req.body?.billingPeriod,
+      req.body?.bonusChoice
+    );
+    const ref = `wp-wallet-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+
+    const debitResult = await adjustUserWalletBalance({
+      userId: caller.id,
+      email: caller.email,
+      deltaNgn: -quote.amountNgn,
+      reference: ref,
+      details: `Wallpaper Pass · ${quote.planLabel} (${quote.periodLabel})`,
+    });
+
+    if (debitResult.insufficient) {
+      res.status(402).json({
+        ok: false,
+        insufficient: true,
+        balance: debitResult.balance ?? 0,
+        required: quote.amountNgn,
+        error: `Wallet balance is ₦${(debitResult.balance ?? 0).toLocaleString()}. This pass costs ₦${quote.amountNgn.toLocaleString()}.`,
+      });
+      return;
+    }
+
+    const activated = await activateOrExtendWallpaperSubscription({
+      userId: caller.id,
+      email: caller.email,
+      planTier: quote.planTier,
+      billingPeriod: quote.billingPeriod,
+      bonusChoice: quote.bonusChoice,
+      paymentMethod: 'wallet',
+      reference: ref,
+    });
+
+    const status = buildWallpaperStatusResponse(caller.id, caller.email);
+    res.json({
+      ok: true,
+      alreadyProcessed: activated.alreadyProcessed,
+      walletBalance: debitResult.balance,
+      ...status,
+    });
+  });
+
+  // Wallpaper Pass: Initialize Direct Card / Bank / USSD Checkout via Paystack
+  app.post('/api/wallpaper/checkout', async (req, res) => {
+    const modCaller = await assertCallerNotModerated(req, res);
+    if (!modCaller) return;
+    const caller = await getVerifiedSupabaseBearerUser(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in first to unlock your personal Wallpaper Pass.' });
+      return;
+    }
+
+    const secretKey = getPaystackSecretKey();
+    if (!secretKey) {
+      res.json({
+        configured: false,
+        error: 'Direct card checkout is not configured yet. Pay from your VeriBox Wallet instead.',
+      });
+      return;
+    }
+
+    const quote = getWallpaperPlanQuote(
+      req.body?.planTier,
+      req.body?.billingPeriod,
+      req.body?.bonusChoice
+    );
+
+    try {
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https');
+      const origin =
+        (req.headers.origin as string) ||
+        (req.headers.referer ? new URL(req.headers.referer as string).origin : '') ||
+        `${proto}://${req.headers.host}`;
+
+      const callbackUrl = `${origin}/?wallpaper_verify=1`;
+
+      const response = await fetch('https://api.paystack.co/transaction/initialize', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+          'Content-Type': 'application/json',
+          'User-Agent': USER_AGENT,
+        },
+        body: JSON.stringify({
+          email: caller.email,
+          amount: Math.round(quote.amountNgn * 100),
+          callback_url: callbackUrl,
+          channels: ['card', 'bank', 'ussd', 'bank_transfer', 'mobile_money'],
+          metadata: {
+            wallpaperPass: true,
+            userId: caller.id,
+            email: caller.email,
+            planTier: quote.planTier,
+            billingPeriod: quote.billingPeriod,
+            bonusChoice: quote.bonusChoice,
+            amountNgn: quote.amountNgn,
+            timestamp: new Date().toISOString(),
+          },
+        }),
+        signal: AbortSignal.timeout(9000),
+      });
+
+      const data = (await response.json()) as {
+        status?: boolean;
+        message?: string;
+        data?: {
+          authorization_url: string;
+          access_code: string;
+          reference: string;
+        };
+      };
+
+      if (!response.ok || !data.status || !data.data?.authorization_url) {
+        throw new Error(data.message || `Checkout initialization failed (${response.status})`);
+      }
+
+      res.json({
+        configured: true,
+        authorization_url: data.data.authorization_url,
+        access_code: data.data.access_code,
+        reference: data.data.reference,
+        quote,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to start Wallpaper Pass checkout',
+      });
+    }
+  });
+
+  // Wallpaper Pass: Verify Direct Paystack Payment and Activate Pass
+  app.get('/api/wallpaper/verify/:reference', async (req, res) => {
+    const reference = String(req.params.reference || '').trim();
+    if (!reference) {
+      res.status(400).json({ error: 'Missing payment reference' });
+      return;
+    }
+
+    await hydrateModerationFromDb(false);
+    const caller = await getVerifiedSupabaseBearerUser(req);
+
+    if (processedWallpaperRefs.has(reference)) {
+      const matched = Array.from(wallpaperSubscriptionsMap.values()).find(
+        (s) => s.reference === reference
+      );
+      const targetUid = caller?.id || matched?.userId || null;
+      const targetEmail = caller?.email || matched?.email || null;
+      res.json({
+        ok: true,
+        success: true,
+        alreadyProcessed: true,
+        reference,
+        ...buildWallpaperStatusResponse(targetUid, targetEmail),
+      });
+      return;
+    }
+
+    const secretKey = getPaystackSecretKey();
+    if (!secretKey) {
+      res.status(400).json({ error: 'Payment gateway is not configured' });
+      return;
+    }
+
+    try {
+      const response = await fetch(
+        `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${secretKey}`,
+            Accept: 'application/json',
+            'User-Agent': USER_AGENT,
+          },
+          signal: AbortSignal.timeout(9000),
+        }
+      );
+
+      const data = (await response.json()) as {
+        status?: boolean;
+        message?: string;
+        data?: {
+          status: string;
+          amount: number;
+          reference: string;
+          customer?: { email?: string };
+          metadata?: {
+            wallpaperPass?: boolean;
+            userId?: string;
+            email?: string;
+            planTier?: string;
+            billingPeriod?: string;
+            bonusChoice?: string;
+          };
+        };
+      };
+
+      if (!response.ok || !data.status || !data.data) {
+        throw new Error(data.message || 'Verification failed');
+      }
+
+      if (data.data.status !== 'success') {
+        res.status(400).json({
+          ok: false,
+          success: false,
+          status: data.data.status,
+          error: `Payment status is ${data.data.status}`,
+        });
+        return;
+      }
+
+      const meta = data.data.metadata || {};
+      const quote = getWallpaperPlanQuote(
+        meta.planTier,
+        meta.billingPeriod,
+        meta.bonusChoice
+      );
+      const paidNgn = Math.round(Number(data.data.amount || 0) / 100);
+      if (paidNgn < quote.amountNgn) {
+        res.status(400).json({
+          ok: false,
+          error: `Paid amount (₦${paidNgn}) is less than pass price (₦${quote.amountNgn})`,
+        });
+        return;
+      }
+
+      let targetUserId = caller?.id || (meta.userId ? String(meta.userId).trim() : '');
+      const targetEmail =
+        caller?.email ||
+        (meta.email ? String(meta.email).trim().toLowerCase() : null) ||
+        (data.data.customer?.email ? data.data.customer.email.trim().toLowerCase() : null);
+
+      if (!targetUserId && targetEmail) {
+        const sb = getSupabaseServerClient();
+        if (sb) {
+          const matchedUser = await resolveRegisteredUserByEmail(sb, targetEmail);
+          if (matchedUser) targetUserId = matchedUser.id;
+        }
+      }
+
+      if (!targetUserId) {
+        res.status(400).json({ error: 'Unable to match user account for this Wallpaper Pass.' });
+        return;
+      }
+
+      const activated = await activateOrExtendWallpaperSubscription({
+        userId: targetUserId,
+        email: targetEmail,
+        planTier: quote.planTier,
+        billingPeriod: quote.billingPeriod,
+        bonusChoice: quote.bonusChoice,
+        paymentMethod: 'paystack',
+        reference: data.data.reference || reference,
+      });
+
+      res.json({
+        ok: true,
+        success: true,
+        alreadyProcessed: activated.alreadyProcessed,
+        reference: data.data.reference || reference,
+        ...buildWallpaperStatusResponse(targetUserId, targetEmail),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Wallpaper Pass verification failed',
+      });
+    }
+  });
+
   // Public Media Stream with full HTTP Byte-Range (206 Partial Content) for lag-free video playback
   app.get('/api/background/media/:slot/:mediaId', async (req, res) => {
     await hydrateModerationFromDb(false);
@@ -12581,7 +13198,14 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         amount?: number;
         channel?: string;
         customer?: { email?: string };
-        metadata?: { userId?: string };
+        metadata?: {
+          userId?: string;
+          wallpaperPass?: boolean;
+          email?: string;
+          planTier?: string;
+          billingPeriod?: string;
+          bonusChoice?: string;
+        };
       };
     };
 
@@ -12592,6 +13216,47 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         return;
       }
       const amountNgn = Math.round(Number(d.amount || 0) / 100);
+
+      if (d.metadata?.wallpaperPass === true && d.reference) {
+        await hydrateModerationFromDb(false);
+        const quote = getWallpaperPlanQuote(
+          d.metadata.planTier,
+          d.metadata.billingPeriod,
+          d.metadata.bonusChoice
+        );
+        let wpUserId = d.metadata.userId ? String(d.metadata.userId).trim() : '';
+        const wpEmail =
+          (d.metadata.email ? String(d.metadata.email).trim().toLowerCase() : null) ||
+          (d.customer?.email ? d.customer.email.trim().toLowerCase() : null);
+
+        if (!wpUserId && wpEmail) {
+          const sb = getSupabaseServerClient();
+          if (sb) {
+            const matched = await resolveRegisteredUserByEmail(sb, wpEmail);
+            if (matched) wpUserId = matched.id;
+          }
+        }
+
+        if (wpUserId && amountNgn >= quote.amountNgn) {
+          const activated = await activateOrExtendWallpaperSubscription({
+            userId: wpUserId,
+            email: wpEmail,
+            planTier: quote.planTier,
+            billingPeriod: quote.billingPeriod,
+            bonusChoice: quote.bonusChoice,
+            paymentMethod: 'paystack',
+            reference: d.reference,
+          });
+          res.status(200).json({
+            received: true,
+            wallpaperActivated: !activated.alreadyProcessed,
+            alreadyProcessed: activated.alreadyProcessed,
+            expiresAt: activated.subscription.expiresAt,
+          });
+          return;
+        }
+      }
+
       const userId = normalizeWalletUserId(d.metadata?.userId || d.customer?.email);
       if (amountNgn > 0 && d.reference) {
         const result = await creditUserWallet({

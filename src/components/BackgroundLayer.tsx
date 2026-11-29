@@ -16,6 +16,7 @@ interface BackgroundLayerProps {
   globalConfig: GlobalBackgroundConfig | null;
   serverTimeOffsetMs: number;
   personalBackground: CustomBackgroundState | null;
+  personalAllowed?: boolean;
   preference: BackgroundSourcePreference;
   onResolvedBackgroundChange?: (resolved: ResolvedActiveBackground | null) => void;
 }
@@ -74,6 +75,7 @@ export function BackgroundLayer({
   globalConfig,
   serverTimeOffsetMs,
   personalBackground,
+  personalAllowed = true,
   preference,
   onResolvedBackgroundChange,
 }: BackgroundLayerProps) {
@@ -91,8 +93,14 @@ export function BackgroundLayer({
     return rawSlots.filter((s): s is GlobalBackgroundSlot => Boolean(s && s.url));
   }, [globalConfig]);
 
+  const personalReadyToShow = Boolean(
+    personalAllowed && personalBackground && preference !== 'owner'
+  );
+
   const ownerBroadcastActive = Boolean(
-    globalConfig?.enabled && populatedGlobalSlots.length > 0 && preference !== 'personal'
+    globalConfig?.enabled &&
+      populatedGlobalSlots.length > 0 &&
+      !personalReadyToShow
   );
 
   // Synchronized 20-minute timer tick + resume recalculation + 10s backup tick for mobile sleep
@@ -256,6 +264,15 @@ export function BackgroundLayer({
   }, []);
 
   const targetBackground = useMemo<ResolvedActiveBackground | null>(() => {
+    if (personalReadyToShow && personalBackground) {
+      return {
+        id: `personal:${personalBackground.url}`,
+        src: personalBackground.url,
+        type: personalBackground.type,
+        source: 'personal',
+      };
+    }
+
     if (ownerBroadcastActive && globalConfig) {
       const { activeSlot } = getActiveGlobalSlotIndex(
         globalConfig,
@@ -273,17 +290,15 @@ export function BackgroundLayer({
       }
     }
 
-    if (personalBackground) {
-      return {
-        id: `personal:${personalBackground.url}`,
-        src: personalBackground.url,
-        type: personalBackground.type,
-        source: 'personal',
-      };
-    }
-
     return null;
-  }, [ownerBroadcastActive, globalConfig, serverTimeOffsetMs, relayTick, personalBackground]);
+  }, [
+    personalReadyToShow,
+    personalBackground,
+    ownerBroadcastActive,
+    globalConfig,
+    serverTimeOffsetMs,
+    relayTick,
+  ]);
 
   useEffect(() => {
     onResolvedBackgroundChange?.(targetBackground);

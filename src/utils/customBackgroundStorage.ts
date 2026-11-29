@@ -1,14 +1,16 @@
 const IDB_NAME = 'veribox_custom_media_db';
 const IDB_VERSION = 1;
 const IDB_STORE = 'backgrounds';
-const ACTIVE_KEY = 'active_background';
-const META_STORAGE_KEY = 'veribox_custom_background_meta_v1';
+const ACTIVE_KEY_PREFIX = 'active_background:';
+const META_STORAGE_PREFIX = 'veribox_custom_background_meta_v2:';
+const FALLBACK_STORAGE_PREFIX = 'veribox_custom_background_data_v2:';
 const LEGACY_STORAGE_KEY = 'veribox_custom_background_v1';
 
 export interface CustomBackgroundState {
   url: string;
   type: 'video' | 'image';
   isObjectUrl?: boolean;
+  ownerUserId?: string;
 }
 
 interface StoredBackgroundRecord {
@@ -18,6 +20,23 @@ interface StoredBackgroundRecord {
   mimeType: string;
   name: string;
   updatedAt: number;
+}
+
+function normalizeScopeId(userId?: string | null): string {
+  const clean = typeof userId === 'string' ? userId.trim() : '';
+  return clean || 'guest';
+}
+
+function scopedActiveKey(userId?: string | null): string {
+  return `${ACTIVE_KEY_PREFIX}${normalizeScopeId(userId)}`;
+}
+
+function scopedMetaKey(userId?: string | null): string {
+  return `${META_STORAGE_PREFIX}${normalizeScopeId(userId)}`;
+}
+
+function scopedFallbackKey(userId?: string | null): string {
+  return `${FALLBACK_STORAGE_PREFIX}${normalizeScopeId(userId)}`;
 }
 
 function openMediaDb(): Promise<IDBDatabase> {
@@ -53,12 +72,12 @@ async function writeRecordToIdb(record: StoredBackgroundRecord): Promise<void> {
   }
 }
 
-async function readRecordFromIdb(): Promise<StoredBackgroundRecord | null> {
+async function readRecordFromIdb(key: string): Promise<StoredBackgroundRecord | null> {
   const db = await openMediaDb();
   try {
     return await new Promise<StoredBackgroundRecord | null>((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readonly');
-      const req = tx.objectStore(IDB_STORE).get(ACTIVE_KEY);
+      const req = tx.objectStore(IDB_STORE).get(key);
       req.onsuccess = () => resolve((req.result as StoredBackgroundRecord | undefined) || null);
       req.onerror = () => reject(req.error || new Error('IndexedDB read failed'));
     });
@@ -67,12 +86,12 @@ async function readRecordFromIdb(): Promise<StoredBackgroundRecord | null> {
   }
 }
 
-async function deleteRecordFromIdb(): Promise<void> {
+async function deleteRecordFromIdb(key: string): Promise<void> {
   const db = await openMediaDb();
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
-      tx.objectStore(IDB_STORE).delete(ACTIVE_KEY);
+      tx.objectStore(IDB_STORE).delete(key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error || new Error('IndexedDB delete failed'));
     });
@@ -113,9 +132,14 @@ function dataUrlToBlob(dataUrl: string): Blob | null {
   }
 }
 
-export function readSyncLegacyCustomBackground(): CustomBackgroundState | null {
+export function readSyncLegacyCustomBackground(
+  userId?: string | null
+): CustomBackgroundState | null {
+  const scopeId = normalizeScopeId(userId);
   try {
-    const raw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(scopedFallbackKey(scopeId)) ||
+      (scopeId === 'guest' ? localStorage.getItem(LEGACY_STORAGE_KEY) : null);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { url?: string; type?: string };
     if (
@@ -123,7 +147,12 @@ export function readSyncLegacyCustomBackground(): CustomBackgroundState | null {
       typeof parsed.url === 'string' &&
       (parsed.type === 'video' || parsed.type === 'image')
     ) {
-      return { url: parsed.url, type: parsed.type, isObjectUrl: false };
+      return {
+        url: parsed.url,
+        type: parsed.type,
+        isObjectUrl: false,
+        ownerUserId: scopeId,
+      };
     }
     return null;
   } catch {
@@ -131,14 +160,19 @@ export function readSyncLegacyCustomBackground(): CustomBackgroundState | null {
   }
 }
 
-export async function saveCustomBackgroundFile(file: File): Promise<CustomBackgroundState> {
+export async function saveCustomBackgroundFile(
+  file: File,
+  userId?: string | null
+): Promise<CustomBackgroundState> {
+  const scopeId = normalizeScopeId(userId);
+  const recordKey = scopedActiveKey(scopeId);
   const isVideo = file.type.startsWith('video/');
   const mediaType: 'video' | 'image' = isVideo ? 'video' : 'image';
   const updatedAt = Date.now();
 
   try {
     await writeRecordToIdb({
-      id: ACTIVE_KEY,
+      id: recordKey,
       blob: file,
       type: mediaType,
       mimeType: file.type || (isVideo ? 'video/mp4' : 'image/png'),
@@ -148,10 +182,10 @@ export async function saveCustomBackgroundFile(file: File): Promise<CustomBackgr
 
     try {
       localStorage.setItem(
-        META_STORAGE_KEY,
+        scopedMetaKey(scopeId),
         JSON.stringify({ type: mediaType, name: file.name || 'background', updatedAt })
       );
-      localStorage.removeItem(LEGACY_STORAGE_KEY);
+      localStorage.removeItem(scopedFallbackKey(scopeId));
     } catch {
       // Non-blocking
     }
@@ -161,13 +195,13 @@ export async function saveCustomBackgroundFile(file: File): Promise<CustomBackgr
       url: objectUrl,
       type: mediaType,
       isObjectUrl: true,
+      ownerUserId: scopeId,
     };
   } catch {
-    // Fallback for restricted storage contexts where IndexedDB is disabled
     const dataUrl = await fileToDataUrl(file);
     try {
       localStorage.setItem(
-        LEGACY_STORAGE_KEY,
+        scopedFallbackKey(scopeId),
         JSON.stringify({ url: dataUrl, type: mediaType })
       );
     } catch {
@@ -177,33 +211,39 @@ export async function saveCustomBackgroundFile(file: File): Promise<CustomBackgr
       url: dataUrl,
       type: mediaType,
       isObjectUrl: false,
+      ownerUserId: scopeId,
     };
   }
 }
 
-export async function loadStoredCustomBackground(): Promise<CustomBackgroundState | null> {
+export async function loadStoredCustomBackground(
+  userId?: string | null
+): Promise<CustomBackgroundState | null> {
+  const scopeId = normalizeScopeId(userId);
+  const recordKey = scopedActiveKey(scopeId);
+
   try {
-    const record = await readRecordFromIdb();
+    const record = await readRecordFromIdb(recordKey);
     if (record && record.blob instanceof Blob && record.blob.size > 0) {
       const objectUrl = URL.createObjectURL(record.blob);
       return {
         url: objectUrl,
         type: record.type === 'image' ? 'image' : 'video',
         isObjectUrl: true,
+        ownerUserId: scopeId,
       };
     }
   } catch {
     // Fallback below
   }
 
-  const legacy = readSyncLegacyCustomBackground();
+  const legacy = readSyncLegacyCustomBackground(scopeId);
   if (legacy) {
-    // Opportunistically migrate legacy data URL into IndexedDB for lag-free playback
     const blob = dataUrlToBlob(legacy.url);
     if (blob) {
       try {
         await writeRecordToIdb({
-          id: ACTIVE_KEY,
+          id: recordKey,
           blob,
           type: legacy.type,
           mimeType: blob.type || (legacy.type === 'video' ? 'video/mp4' : 'image/png'),
@@ -211,17 +251,18 @@ export async function loadStoredCustomBackground(): Promise<CustomBackgroundStat
           updatedAt: Date.now(),
         });
         localStorage.setItem(
-          META_STORAGE_KEY,
+          scopedMetaKey(scopeId),
           JSON.stringify({ type: legacy.type, updatedAt: Date.now() })
         );
-        localStorage.removeItem(LEGACY_STORAGE_KEY);
+        localStorage.removeItem(scopedFallbackKey(scopeId));
         return {
           url: URL.createObjectURL(blob),
           type: legacy.type,
           isObjectUrl: true,
+          ownerUserId: scopeId,
         };
       } catch {
-        // Keep legacy data URL if IDB migration fails
+        // Keep data URL fallback
       }
     }
     return legacy;
@@ -230,15 +271,16 @@ export async function loadStoredCustomBackground(): Promise<CustomBackgroundStat
   return null;
 }
 
-export async function clearStoredCustomBackground(): Promise<void> {
+export async function clearStoredCustomBackground(userId?: string | null): Promise<void> {
+  const scopeId = normalizeScopeId(userId);
   try {
-    await deleteRecordFromIdb();
+    await deleteRecordFromIdb(scopedActiveKey(scopeId));
   } catch {
     // Non-blocking
   }
   try {
-    localStorage.removeItem(LEGACY_STORAGE_KEY);
-    localStorage.removeItem(META_STORAGE_KEY);
+    localStorage.removeItem(scopedFallbackKey(scopeId));
+    localStorage.removeItem(scopedMetaKey(scopeId));
   } catch {
     // Non-blocking
   }

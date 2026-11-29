@@ -59,6 +59,8 @@ import type {
   TempEmailAccount,
   UserModerationAction,
   UserModerationStatus,
+  WallpaperPlanTier,
+  WallpaperSubscriptionState,
   WalletTransferRecord,
 } from '../types';
 import { formatRelativeTime } from '../utils/clipboard';
@@ -102,6 +104,14 @@ interface ProfileTabProps {
     locked: boolean;
     message?: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  walletUserId?: string;
+  wallpaperSub?: WallpaperSubscriptionState | null;
+  isWallpaperPaidActive?: boolean;
+  wallpaperPickerRequestToken?: number;
+  onOpenWallpaperPaywall?: (options?: {
+    initialPlanTier?: WallpaperPlanTier;
+    openPickerAfterPay?: boolean;
+  }) => void;
   onShowToast?: (msg: string) => void;
   activeEmail: TempEmailAccount | null;
   savedEmails: TempEmailAccount[];
@@ -289,6 +299,11 @@ export function ProfileTab({
   onDeleteGlobalBgSlot,
   numbersLock = null,
   onSaveNumbersLock,
+  walletUserId,
+  wallpaperSub = null,
+  isWallpaperPaidActive = false,
+  wallpaperPickerRequestToken = 0,
+  onOpenWallpaperPaywall,
   onShowToast,
 }: ProfileTabProps) {
   const [subTab, setSubTab] = useState<ProfileSubTab>(
@@ -311,6 +326,24 @@ export function ProfileTab({
     text: string;
   } | null>(null);
   const [relayNowMs, setRelayNowMs] = useState<number>(() => Date.now());
+  const handledPickerTokenRef = useRef<number>(wallpaperPickerRequestToken);
+
+  const canUploadPersonalWallpaper = Boolean(isOwnerAdmin || isWallpaperPaidActive);
+
+  useEffect(() => {
+    if (
+      wallpaperPickerRequestToken > 0 &&
+      wallpaperPickerRequestToken !== handledPickerTokenRef.current
+    ) {
+      handledPickerTokenRef.current = wallpaperPickerRequestToken;
+      if (canUploadPersonalWallpaper) {
+        const t = window.setTimeout(() => {
+          backgroundFileInputRef.current?.click();
+        }, 120);
+        return () => window.clearTimeout(t);
+      }
+    }
+  }, [wallpaperPickerRequestToken, canUploadPersonalWallpaper]);
 
   useEffect(() => {
     if (!isOwnerAdmin || subTab !== 'admin' || !globalBgConfig?.enabled) return;
@@ -330,24 +363,50 @@ export function ProfileTab({
     };
   }, [globalBgConfig, globalBgServerOffsetMs, relayNowMs]);
 
+  const handleTriggerPersonalUpload = () => {
+    if (!canUploadPersonalWallpaper) {
+      onOpenWallpaperPaywall?.({ openPickerAfterPay: true });
+      return;
+    }
+    backgroundFileInputRef.current?.click();
+  };
+
   const handleUploadBackgroundFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
-    if (!file.type.startsWith('video/') && !file.type.startsWith('image/')) {
+    if (!canUploadPersonalWallpaper) {
+      onOpenWallpaperPaywall?.({ openPickerAfterPay: true });
+      return;
+    }
+
+    const isVideo = file.type.startsWith('video/');
+    const isImage = file.type.startsWith('image/');
+    if (!isVideo && !isImage) {
       onShowToast?.('Please choose a valid video or picture');
+      return;
+    }
+
+    if (
+      !isOwnerAdmin &&
+      isVideo &&
+      wallpaperSub?.subscription?.planTier === 'standard'
+    ) {
+      onShowToast?.('Picture Pass covers photos. Upgrade to Video + Photo Pass for videos.');
+      onOpenWallpaperPaywall?.({ initialPlanTier: 'pro', openPickerAfterPay: true });
       return;
     }
 
     setBgUploading(true);
     try {
-      const saved = await saveCustomBackgroundFile(file);
+      const saved = await saveCustomBackgroundFile(file, walletUserId);
       onSaveCustomBackground?.(saved);
+      onChangeBgSourcePreference?.('personal');
       onShowToast?.(
         saved.type === 'video'
-          ? 'Background video applied & saved!'
-          : 'Background image applied & saved!'
+          ? 'Your private background video is live!'
+          : 'Your private background picture is live!'
       );
     } catch {
       onShowToast?.('Could not save background file');
@@ -760,12 +819,24 @@ export function ProfileTab({
               </div>
               <button
                 type="button"
-                onClick={() => backgroundFileInputRef.current?.click()}
-                aria-label="Upload background video or picture"
-                title="Upload background video or picture"
+                onClick={handleTriggerPersonalUpload}
+                aria-label={
+                  canUploadPersonalWallpaper
+                    ? 'Upload background video or picture'
+                    : 'Unlock Wallpaper Pass to upload custom background'
+                }
+                title={
+                  canUploadPersonalWallpaper
+                    ? 'Upload background video or picture'
+                    : 'Unlock Wallpaper Pass to upload your own wallpaper'
+                }
                 className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#0A0906] bg-[#D4AF37] text-[#0A0906] shadow-md transition-transform hover:scale-105 active:scale-95 cursor-pointer"
               >
-                <Video className="h-3.5 w-3.5" />
+                {canUploadPersonalWallpaper ? (
+                  <Video className="h-3.5 w-3.5" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5" />
+                )}
               </button>
             </div>
 
@@ -804,29 +875,33 @@ export function ProfileTab({
           {/* Full-Screen Background Video & Picture Studio */}
           <section className="rounded-2xl border border-[#D4AF37]/30 bg-white p-5 text-left shadow-sm dark:bg-[#14120D]">
             <div className="flex items-center justify-between gap-3 mb-3">
-              <div className="flex items-center gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#D4AF37]/15 text-[#8A6208] dark:text-[#F5D77A]">
-                  <Video className="h-5 w-5" />
+                  {canUploadPersonalWallpaper ? (
+                    <Video className="h-5 w-5" />
+                  ) : (
+                    <Lock className="h-5 w-5" />
+                  )}
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3 className="font-display text-sm font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
-                    Background Video &amp; Picture Studio
+                    Personal Wallpaper Studio
                   </h3>
                   <p className="text-[11px] text-[#6E6552] dark:text-[#A89F8C]">
-                    Upload a video or picture to play full screen across the app background
+                    Only you see your upload — other accounts keep the owner wallpaper
                   </p>
                 </div>
               </div>
 
-              {customBackground && (
+              {customBackground && canUploadPersonalWallpaper && (
                 <button
                   type="button"
                   onClick={() => {
-                    void clearStoredCustomBackground();
+                    void clearStoredCustomBackground(walletUserId);
                     onSaveCustomBackground?.(null);
-                    onShowToast?.('Custom background removed');
+                    onShowToast?.('Personal background removed');
                   }}
-                  className="inline-flex items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-500/20 cursor-pointer dark:text-rose-300"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-500/20 cursor-pointer dark:text-rose-300"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>Remove</span>
@@ -834,10 +909,64 @@ export function ProfileTab({
               )}
             </div>
 
+            {/* Subscription Status Strip */}
+            {!isOwnerAdmin && (
+              <div
+                className={`mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                  isWallpaperPaidActive && wallpaperSub?.subscription
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                    : wallpaperSub?.expired
+                      ? 'border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-200'
+                      : 'border-[#D4AF37]/30 bg-[#FAF7F0] text-[#6E6552] dark:bg-[#0B0A07] dark:text-[#D5CCB8]'
+                }`}
+              >
+                <div className="min-w-0">
+                  {isWallpaperPaidActive && wallpaperSub?.subscription ? (
+                    <p className="font-bold">
+                      {wallpaperSub.subscription.planTier === 'pro'
+                        ? 'Video + Photo Pass Active'
+                        : 'Picture Pass Active'}{' '}
+                      · Until{' '}
+                      {new Date(wallpaperSub.subscription.expiresAt).toLocaleDateString(undefined, {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </p>
+                  ) : wallpaperSub?.expired ? (
+                    <p className="font-bold">
+                      Pass Expired · Locked until you renew
+                    </p>
+                  ) : (
+                    <p className="font-semibold">
+                      Personal Upload Locked · Get a Monthly, 5-Mo, Yearly, or 2-Year Pass
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenWallpaperPaywall?.({ openPickerAfterPay: !isWallpaperPaidActive })
+                  }
+                  className="shrink-0 rounded-lg bg-[#D4AF37] px-2.5 py-1 text-[11px] font-black text-[#0A0906] hover:bg-[#E5C150] cursor-pointer"
+                >
+                  {isWallpaperPaidActive
+                    ? 'Extend'
+                    : wallpaperSub?.expired
+                      ? 'Recharge'
+                      : 'Unlock'}
+                </button>
+              </div>
+            )}
+
             <input
               ref={backgroundFileInputRef}
               type="file"
-              accept="video/*,image/*"
+              accept={
+                !isOwnerAdmin && wallpaperSub?.subscription?.planTier === 'standard'
+                  ? 'image/*'
+                  : 'video/*,image/*'
+              }
               className="hidden"
               onChange={handleUploadBackgroundFile}
             />
@@ -845,7 +974,7 @@ export function ProfileTab({
             <button
               type="button"
               disabled={bgUploading}
-              onClick={() => backgroundFileInputRef.current?.click()}
+              onClick={handleTriggerPersonalUpload}
               className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#D4AF37]/40 bg-[#FAF7F0] px-4 py-3 text-xs font-extrabold text-[#8A6208] hover:bg-[#D4AF37]/10 transition-colors cursor-pointer dark:bg-[#0B0A07] dark:text-[#F5D77A]"
             >
               {bgUploading ? (
@@ -853,25 +982,40 @@ export function ProfileTab({
                   <Loader2 className="h-4 w-4 animate-spin" />
                   <span>Processing upload...</span>
                 </>
+              ) : !canUploadPersonalWallpaper ? (
+                <>
+                  <Lock className="h-4 w-4" />
+                  <span>
+                    {wallpaperSub?.expired
+                      ? 'Pass Expired · Recharge to Upload Picture or Video'
+                      : 'Upload Your Own Picture or Video'}
+                  </span>
+                </>
               ) : (
                 <>
                   <Upload className="h-4 w-4" />
-                  <span>{customBackground ? 'Change Background Video / Picture' : 'Upload Background Video or Picture'}</span>
+                  <span>
+                    {customBackground
+                      ? 'Change Background Video / Picture'
+                      : wallpaperSub?.subscription?.planTier === 'standard' && !isOwnerAdmin
+                        ? 'Upload Background Picture'
+                        : 'Upload Background Video or Picture'}
+                  </span>
                 </>
               )}
             </button>
 
-            {customBackground && (
+            {customBackground && canUploadPersonalWallpaper && (
               <div className="mt-2.5 flex items-center justify-between rounded-xl bg-emerald-500/10 border border-emerald-500/25 px-3 py-2 text-xs font-bold text-emerald-800 dark:text-emerald-300">
                 <span className="truncate">
                   Personal Upload Saved: {customBackground.type === 'video' ? 'Background video' : 'Custom picture'}
                 </span>
                 <span className="shrink-0 rounded-md bg-emerald-500/20 px-2 py-0.5 text-[10px]">
-                  {globalBgConfig?.enabled &&
-                  globalBgConfig.slots.some(Boolean) &&
-                  bgSourcePreference !== 'personal'
-                    ? 'Kept Safe'
-                    : 'Active'}
+                  {bgSourcePreference === 'owner' &&
+                  globalBgConfig?.enabled &&
+                  globalBgConfig.slots.some(Boolean)
+                    ? 'Paused (Owner Live)'
+                    : 'Active For You'}
                 </span>
               </div>
             )}
@@ -879,34 +1023,38 @@ export function ProfileTab({
             {globalBgConfig?.enabled && globalBgConfig.slots.some(Boolean) && (
               <div className="mt-3 rounded-xl border border-[#D4AF37]/35 bg-[#D4AF37]/10 p-3 space-y-2.5">
                 <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#8A6208] dark:text-[#F5D77A]">
-                  <span>Owner Global Background Broadcast is LIVE</span>
+                  <span>
+                    {!canUploadPersonalWallpaper || !customBackground
+                      ? 'Showing Owner Global Background'
+                      : 'Owner Global Background Available'}
+                  </span>
                   <span className="rounded-md bg-[#D4AF37] px-2 py-0.5 font-mono text-[10px] font-black text-[#0A0906]">
                     {globalBgConfig.intervalMinutes || 20}m Relay
                   </span>
                 </div>
-                {customBackground && onChangeBgSourcePreference && (
+                {canUploadPersonalWallpaper && customBackground && onChangeBgSourcePreference && (
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onChangeBgSourcePreference('auto')}
-                      className={`flex-1 min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors cursor-pointer ${
-                        bgSourcePreference !== 'personal'
-                          ? 'bg-[#D4AF37] text-[#0A0906]'
-                          : 'border border-[#D4AF37]/30 text-[#6E6552] dark:text-[#D5CCB8]'
-                      }`}
-                    >
-                      Owner Broadcast (Live)
-                    </button>
                     <button
                       type="button"
                       onClick={() => onChangeBgSourcePreference('personal')}
                       className={`flex-1 min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors cursor-pointer ${
-                        bgSourcePreference === 'personal'
+                        bgSourcePreference !== 'owner'
                           ? 'bg-[#D4AF37] text-[#0A0906]'
                           : 'border border-[#D4AF37]/30 text-[#6E6552] dark:text-[#D5CCB8]'
                       }`}
                     >
                       My Personal Background
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeBgSourcePreference('owner')}
+                      className={`flex-1 min-h-[36px] rounded-lg px-3 py-1.5 text-xs font-extrabold transition-colors cursor-pointer ${
+                        bgSourcePreference === 'owner'
+                          ? 'bg-[#D4AF37] text-[#0A0906]'
+                          : 'border border-[#D4AF37]/30 text-[#6E6552] dark:text-[#D5CCB8]'
+                      }`}
+                    >
+                      Owner Broadcast (Live)
                     </button>
                   </div>
                 )}

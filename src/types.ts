@@ -557,3 +557,52 @@ export interface GlobalBackgroundConfig {
   numbersLock?: NumbersLockConfig;
 }
 
+export type WallpaperPlanTier = 'standard' | 'pro';
+export type WallpaperBillingPeriod = 'monthly' | '5months' | 'yearly' | '2years';
+export type WallpaperBonusChoice = 'bonus_time' | 'hd_swaps';
+
+export interface WallpaperPlanQuote {
+  planTier: WallpaperPlanTier;
+  planLabel: string;
+  billingPeriod: WallpaperBillingPeriod;
+  periodLabel: string;
+  periodShortLabel: string;
+  bonusChoice: WallpaperBonusChoice;
+  baseMonths: number;
+  durationDays: number;
+  bonusDays: number;
+  totalDays: number;
+  amountNgn: number;
+  originalAmountNgn: number;
+  discountPercent: number;
+  perMonthNgn: number;
+  allowsVideo: boolean;
+}
+
+export interface WallpaperSubscriptionRecord {
+  userId: string;
+  email: string | null;
+  planTier: WallpaperPlanTier;
+  billingPeriod: WallpaperBillingPeriod;
+  bonusChoice: WallpaperBonusChoice;
+  amountNgn: number;
+  startedAt: string;
+  expiresAt: string;
+  durationDays: number;
+  bonusDays: number;
+  paymentMethod: 'wallet' | 'paystack';
+  reference: string;
+  updatedAt: string;
+}
+
+export interface WallpaperSubscriptionState {
+  active: boolean;
+  expired: boolean;
+  isOwnerBypass?: boolean;
+  userId: string | null;
+  subscription: WallpaperSubscriptionRecord | null;
+  serverNow: number;
+  paystackConfigured?: boolean;
+  plans?: WallpaperPlanQuote[];
+}
+

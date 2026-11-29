@@ -59,6 +59,11 @@ import type {
   WalletTransferRecord,
 } from '../types';
 import { formatRelativeTime } from '../utils/clipboard';
+import {
+  clearStoredCustomBackground,
+  saveCustomBackgroundFile,
+  type CustomBackgroundState,
+} from '../utils/customBackgroundStorage';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export type ProfileSubTab = 'account' | 'transfers' | 'admin';
@@ -72,8 +77,8 @@ interface ProfileTabProps {
   userEmail?: string | null;
   userName?: string | null;
   avatarUrl?: string | null;
-  customBackground?: { url: string; type: 'video' | 'image' } | null;
-  onSaveCustomBackground?: (bg: { url: string; type: 'video' | 'image' } | null) => void;
+  customBackground?: CustomBackgroundState | null;
+  onSaveCustomBackground?: (bg: CustomBackgroundState | null) => void;
   onShowToast?: (msg: string) => void;
   activeEmail: TempEmailAccount | null;
   savedEmails: TempEmailAccount[];
@@ -273,26 +278,17 @@ export function ProfileTab({
 
     setBgUploading(true);
     try {
-      const isVideo = file.type.startsWith('video/');
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        if (typeof reader.result === 'string') {
-          onSaveCustomBackground?.({
-            url: reader.result,
-            type: isVideo ? 'video' : 'image',
-          });
-          onShowToast?.(isVideo ? 'Background video applied & saved!' : 'Background image applied & saved!');
-        }
-        setBgUploading(false);
-      };
-      reader.onerror = () => {
-        setBgUploading(false);
-        onShowToast?.('Failed to read file');
-      };
-      reader.readAsDataURL(file);
+      const saved = await saveCustomBackgroundFile(file);
+      onSaveCustomBackground?.(saved);
+      onShowToast?.(
+        saved.type === 'video'
+          ? 'Background video applied & saved!'
+          : 'Background image applied & saved!'
+      );
     } catch {
+      onShowToast?.('Could not save background file');
+    } finally {
       setBgUploading(false);
-      onShowToast?.('Could not upload background file');
     }
   };
 
@@ -685,24 +681,27 @@ export function ProfileTab({
         <div className="space-y-4">
           {/* Centered Profile Card */}
           <section className="rounded-2xl border border-[#D4AF37]/25 bg-white px-5 py-6 text-center dark:bg-[#14120D]">
-            <div className="relative mx-auto flex h-16 w-16 items-center justify-center overflow-hidden rounded-full border-2 border-[#D4AF37] bg-[#14120D] text-[#F5D77A] shadow-md group">
-              {isAuthenticated && avatarUrl ? (
-                <img
-                  src={avatarUrl}
-                  alt={userName || 'User avatar'}
-                  className="h-full w-full object-cover"
-                  referrerPolicy="no-referrer"
-                />
-              ) : (
-                <User className="h-7 w-7" />
-              )}
+            <div className="relative mx-auto h-16 w-16 group">
+              <div className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-full border-2 border-[#D4AF37] bg-[#14120D] text-[#F5D77A] shadow-md">
+                {isAuthenticated && avatarUrl ? (
+                  <img
+                    src={avatarUrl}
+                    alt={userName || 'User avatar'}
+                    className="h-full w-full object-cover"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <User className="h-7 w-7" />
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => backgroundFileInputRef.current?.click()}
+                aria-label="Upload background video or picture"
                 title="Upload background video or picture"
-                className="absolute inset-0 flex items-center justify-center bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity text-white cursor-pointer"
+                className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#0A0906] bg-[#D4AF37] text-[#0A0906] shadow-md transition-transform hover:scale-105 active:scale-95 cursor-pointer"
               >
-                <Video className="h-5 w-5 text-[#F5D77A]" />
+                <Video className="h-3.5 w-3.5" />
               </button>
             </div>
 
@@ -759,6 +758,7 @@ export function ProfileTab({
                 <button
                   type="button"
                   onClick={() => {
+                    void clearStoredCustomBackground();
                     onSaveCustomBackground?.(null);
                     onShowToast?.('Custom background removed');
                   }}
@@ -834,6 +834,7 @@ export function ProfileTab({
                 }`}
               >
                 <span
+                  data-keep-solid="true"
                   className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
                     autoRefresh ? 'translate-x-6' : 'translate-x-1'
                   }`}
@@ -868,6 +869,7 @@ export function ProfileTab({
                 }`}
               >
                 <span
+                  data-keep-solid="true"
                   className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
                     isDark ? 'translate-x-6' : 'translate-x-1'
                   }`}

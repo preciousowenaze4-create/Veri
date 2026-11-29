@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import {
   ArrowRight,
   Home,
@@ -49,6 +50,17 @@ export function CornerDrawer({
   onOpenAuth,
   onSignOut,
 }: CornerDrawerProps) {
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const go = (tab: TabId) => {
@@ -59,10 +71,11 @@ export function CornerDrawer({
   return (
     <div className="fixed inset-0 z-50 flex" role="dialog" aria-modal="true" aria-label="Corner menu">
       <div
-        className="fixed inset-0 bg-black/65 backdrop-blur-xs transition-opacity"
+        data-custom-backdrop="true"
+        className="fixed inset-0 z-10 bg-black/65 backdrop-blur-xs transition-opacity"
         onClick={onClose}
       />
-      <aside className="relative z-10 flex h-full w-80 max-w-[85vw] flex-col border-r border-[#D4AF37]/25 bg-[#FAF7F0] dark:border-[#D4AF37]/20 dark:bg-[#110F0A]">
+      <aside className="relative z-20 flex h-full w-80 max-w-[85vw] flex-col border-r border-[#D4AF37]/35 bg-[#FAF7F0] dark:border-[#D4AF37]/30 dark:bg-[#110F0A]">
         <div className="flex items-center justify-between border-b border-[#D4AF37]/20 px-4 py-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border-2 border-[#D4AF37] bg-[#14120D] shadow-lg shadow-[#D4AF37]/25">
@@ -85,7 +98,7 @@ export function CornerDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close menu"
-            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#6E6552] hover:bg-[#D4AF37]/15 dark:text-[#A89F8C] dark:hover:bg-[#D4AF37]/15"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-[#6E6552] hover:bg-[#D4AF37]/15 dark:text-[#A89F8C] dark:hover:bg-[#D4AF37]/15 cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>

@@ -28,7 +28,7 @@ export function TopBar({
   const initial = (userName || userEmail || 'V').trim().charAt(0).toUpperCase();
 
   return (
-    <header className="sticky top-0 z-30 w-full border-b border-[#D4AF37]/25 bg-[#FAF7F0]/80 pt-[env(safe-area-inset-top)] backdrop-blur-md dark:border-[#D4AF37]/25 dark:bg-[#0A0906]/75">
+    <header className="sticky top-0 z-30 w-full border-b border-[#D4AF37]/25 bg-[#FAF7F0]/80 pt-[max(0.25rem,env(safe-area-inset-top))] backdrop-blur-md dark:border-[#D4AF37]/25 dark:bg-[#0A0906]/75">
       <div className="mx-auto flex h-[58px] w-full max-w-7xl items-center justify-between gap-2 px-3 sm:px-6">
         {/* Left: Menu Hamburger + Bold App Logo + Brand Wordmark */}
         <div className="flex items-center gap-2 min-w-0">
@@ -36,7 +36,7 @@ export function TopBar({
             type="button"
             onClick={onOpenDrawer}
             aria-label="Open left corner menu"
-            className="flex min-h-[42px] min-w-[42px] shrink-0 items-center justify-center rounded-xl text-[#3E3522] transition-colors hover:bg-[#D4AF37]/15 focus-visible:outline-2 focus-visible:outline-[#D4AF37] dark:text-[#F5D77A] dark:hover:bg-[#D4AF37]/15 cursor-pointer"
+            className="relative z-20 flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl text-[#3E3522] transition-colors hover:bg-[#D4AF37]/15 focus-visible:outline-2 focus-visible:outline-[#D4AF37] touch-manipulation dark:text-[#F5D77A] dark:hover:bg-[#D4AF37]/15 cursor-pointer"
           >
             <Menu className="h-5 w-5" />
           </button>
@@ -75,7 +75,10 @@ export function TopBar({
               className="group inline-flex min-h-[40px] items-center gap-2 rounded-full border border-[#D4AF37]/80 bg-[#D4AF37] p-1.5 pr-2 pl-1.5 text-[#0A0906] shadow-md shadow-[#D4AF37]/20 transition-all hover:bg-[#E5C150] hover:scale-[1.02] active:scale-95 shrink-0 cursor-pointer"
             >
               {/* Left coin icon with Naira currency symbol */}
-              <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#0A0906] text-[#F5D77A] shadow-inner transition-transform group-hover:rotate-12">
+              <div
+                data-keep-solid="true"
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-[#0A0906] text-[#F5D77A] shadow-inner transition-transform group-hover:rotate-12"
+              >
                 <span className="font-mono text-xs font-black">₦</span>
               </div>
 

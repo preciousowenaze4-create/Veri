@@ -57,23 +57,128 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Custom background video/picture active mode: ultra-transparent glass cards */
-[data-custom-bg="true"] .bg-white,
-[data-custom-bg="true"] .dark\:bg-\[\#14120D\],
-[data-custom-bg="true"] .bg-\[\#14120D\],
-[data-custom-bg="true"] .bg-\[\#FAF7F0\] {
-  background-color: rgba(10, 9, 6, 0.28) !important;
-  backdrop-filter: blur(14px) !important;
-  -webkit-backdrop-filter: blur(14px) !important;
-  border-color: rgba(212, 175, 55, 0.32) !important;
+/* ==========================================================================
+   Custom background video/picture active mode:
+   Aggressive zero-board transparency — writing, icons, and gold outlines
+   stand directly on top of the playing video with zero black boxes/boards.
+   ========================================================================== */
+[data-custom-bg="true"] {
+  background-color: transparent !important;
 }
 
-[data-custom-bg="true"] .bg-white\/80,
-[data-custom-bg="true"] .bg-white\/95,
-[data-custom-bg="true"] .dark\:bg-\[\#0A0906\]\/75,
-[data-custom-bg="true"] .dark\:bg-\[\#0A0906\]\/80,
-[data-custom-bg="true"] .dark\:bg-\[\#0A0906\]\/95 {
-  background-color: rgba(10, 9, 6, 0.4) !important;
-  backdrop-filter: blur(14px) !important;
-  -webkit-backdrop-filter: blur(14px) !important;
+[data-custom-bg="true"] [class*="bg-white"]:not([data-keep-solid="true"]):not([role="switch"] *),
+[data-custom-bg="true"] [class*="bg-[#FAF7F0]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#14120D]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#0B0A07]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#110F0A]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#12100B]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#14110A]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#19160F]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#1A160D]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#1A0D0E]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#0A0906]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#2A2418]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#D4AF37]/10"]:not([class*="hover:bg-[#D4AF37]/10"]),
+[data-custom-bg="true"] [class~="bg-[#D4AF37]/10"],
+[data-custom-bg="true"] [class~="bg-[#D4AF37]/15"],
+[data-custom-bg="true"] [class~="bg-[#D4AF37]/20"],
+[data-custom-bg="true"] [class~="dark:bg-[#D4AF37]/20"],
+[data-custom-bg="true"] [class*="bg-rose-950"],
+[data-custom-bg="true"] [class*="bg-black"]:not([data-keep-solid="true"]):not([data-custom-backdrop="true"]) {
+  background-color: transparent !important;
+  background-image: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
 }
+
+[data-custom-bg="true"] [data-custom-backdrop="true"] {
+  background-color: rgba(0, 0, 0, 0.12) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+[data-custom-bg="true"] [class*="border-[#D4AF37]"] {
+  border-color: rgba(245, 215, 122, 0.55) !important;
+}
+
+[data-custom-bg="true"] button[class~="bg-[#D4AF37]/15"],
+[data-custom-bg="true"] button[class~="bg-[#D4AF37]/10"],
+[data-custom-bg="true"] a[class~="bg-[#D4AF37]/15"] {
+  border: 1px solid rgba(245, 215, 122, 0.65) !important;
+}
+
+[data-custom-bg="true"] [class*="text-[#1A160D]"],
+[data-custom-bg="true"] [class*="text-[#2C261A]"],
+[data-custom-bg="true"] [class*="text-[#3E3522]"],
+[data-custom-bg="true"] [class*="text-[#4F4736]"],
+[data-custom-bg="true"] [class*="text-[#2A2418]"],
+[data-custom-bg="true"] [class*="text-[#4A4231]"],
+[data-custom-bg="true"] [class*="text-[#FAF6EC]"] {
+  color: #FFFFFF !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 8px rgba(0, 0, 0, 0.72) !important;
+}
+
+[data-custom-bg="true"] [class*="text-[#6E6552]"],
+[data-custom-bg="true"] [class*="text-[#736954]"],
+[data-custom-bg="true"] [class*="text-[#7B6F57]"],
+[data-custom-bg="true"] [class*="text-[#8A7F6A]"],
+[data-custom-bg="true"] [class*="text-[#8F8673]"],
+[data-custom-bg="true"] [class*="text-[#A89F8C]"],
+[data-custom-bg="true"] [class*="text-[#D5CCB8]"],
+[data-custom-bg="true"] [class*="text-[#EAE2CF]"] {
+  color: rgba(255, 250, 238, 0.92) !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 6px rgba(0, 0, 0, 0.68) !important;
+}
+
+[data-custom-bg="true"] [class*="text-[#8A6208]"],
+[data-custom-bg="true"] [class*="text-[#9A6F09]"],
+[data-custom-bg="true"] [class*="text-[#B48811]"],
+[data-custom-bg="true"] [class*="text-[#D4AF37]"],
+[data-custom-bg="true"] [class*="text-[#F5D77A]"] {
+  color: #F5D77A !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 8px rgba(0, 0, 0, 0.72) !important;
+}
+
+[data-custom-bg="true"] [class*="text-emerald-"] {
+  color: #6EE7B7 !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95) !important;
+}
+
+[data-custom-bg="true"] [class*="text-rose-"] {
+  color: #FDA4AF !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95) !important;
+}
+
+[data-custom-bg="true"] [class*="text-amber-"] {
+  color: #FCD34D !important;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95) !important;
+}
+
+[data-custom-bg="true"] [class*="text-[#0A0906]"],
+[data-custom-bg="true"] [class*="text-[#0A0906]"] * {
+  color: #0A0906 !important;
+  text-shadow: none !important;
+}
+
+[data-custom-bg="true"] [data-keep-solid="true"],
+[data-custom-bg="true"] [data-keep-solid="true"] * {
+  color: #F5D77A !important;
+  text-shadow: none !important;
+}
+
+[data-custom-bg="true"] input::placeholder,
+[data-custom-bg="true"] textarea::placeholder {
+  color: rgba(255, 255, 255, 0.72) !important;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9) !important;
+}
+
+[data-custom-bg="true"] svg {
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85));
+}
+
+[data-custom-bg="true"] [class*="text-[#0A0906]"] svg,
+[data-custom-bg="true"] [data-keep-solid="true"] svg {
+  filter: none;
+}
+

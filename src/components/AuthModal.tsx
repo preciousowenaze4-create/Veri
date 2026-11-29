@@ -162,6 +162,7 @@ export function AuthModal({
     >
       {/* Backdrop */}
       <div
+        data-custom-backdrop="true"
         className="fixed inset-0 bg-black/75 backdrop-blur-xs transition-opacity"
         onClick={onClose}
       />

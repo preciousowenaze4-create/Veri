@@ -65,6 +65,11 @@ import type {
 } from './types';
 import { parseJsonResponse } from './utils/apiFetch';
 import { copyToClipboard } from './utils/clipboard';
+import {
+  loadStoredCustomBackground,
+  readSyncLegacyCustomBackground,
+  type CustomBackgroundState,
+} from './utils/customBackgroundStorage';
 import { CUSTOM_EMAIL_DOMAIN } from './utils/directEmailFallback';
 import {
   ensureSupabaseClient,
@@ -300,28 +305,75 @@ export default function App() {
   const lastAlertedSignatureRef = useRef<string>('');
   const dismissedAlertSignatureRef = useRef<string>('');
 
-  const [customBackground, setCustomBackground] = useState<{
-    url: string;
-    type: 'video' | 'image';
-  } | null>(() => {
-    try {
-      const raw = localStorage.getItem('veribox_custom_background_v1');
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
+  const [customBackground, setCustomBackground] = useState<CustomBackgroundState | null>(() =>
+    readSyncLegacyCustomBackground()
+  );
+  const activeBgObjectUrlRef = useRef<string | null>(null);
+  const bgVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const handleSaveCustomBackground = useCallback((nextBg: CustomBackgroundState | null) => {
+    const previousUrl = activeBgObjectUrlRef.current;
+    activeBgObjectUrlRef.current = nextBg?.isObjectUrl ? nextBg.url : null;
+    setCustomBackground(nextBg);
+    if (previousUrl && previousUrl !== nextBg?.url) {
+      window.setTimeout(() => {
+        try {
+          URL.revokeObjectURL(previousUrl);
+        } catch {
+          // Non-blocking
+        }
+      }, 250);
     }
-  });
+  }, []);
 
   useEffect(() => {
-    try {
-      if (customBackground) {
-        localStorage.setItem('veribox_custom_background_v1', JSON.stringify(customBackground));
-      } else {
-        localStorage.removeItem('veribox_custom_background_v1');
+    let cancelled = false;
+    void loadStoredCustomBackground().then((loaded) => {
+      if (cancelled) {
+        if (loaded?.isObjectUrl) {
+          try {
+            URL.revokeObjectURL(loaded.url);
+          } catch {
+            // Non-blocking
+          }
+        }
+        return;
       }
-    } catch {
-      // Non-blocking
-    }
+      if (loaded) {
+        handleSaveCustomBackground(loaded);
+      }
+    });
+    return () => {
+      cancelled = true;
+      const activeUrl = activeBgObjectUrlRef.current;
+      if (activeUrl) {
+        try {
+          URL.revokeObjectURL(activeUrl);
+        } catch {
+          // Non-blocking
+        }
+        activeBgObjectUrlRef.current = null;
+      }
+    };
+  }, [handleSaveCustomBackground]);
+
+  useEffect(() => {
+    if (customBackground?.type !== 'video') return;
+    const ensurePlaying = () => {
+      const el = bgVideoRef.current;
+      if (el && el.paused) {
+        void el.play().catch(() => {});
+      }
+    };
+    ensurePlaying();
+    window.addEventListener('focus', ensurePlaying);
+    window.addEventListener('pageshow', ensurePlaying);
+    document.addEventListener('visibilitychange', ensurePlaying);
+    return () => {
+      window.removeEventListener('focus', ensurePlaying);
+      window.removeEventListener('pageshow', ensurePlaying);
+      document.removeEventListener('visibilitychange', ensurePlaying);
+    };
   }, [customBackground]);
 
   // Private Numbers Flow state (Setup -> Active Receiver -> History)
@@ -3641,28 +3693,44 @@ export default function App() {
   return (
     <div
       data-custom-bg={Boolean(customBackground)}
-      className="relative min-h-dvh w-full flex flex-col bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC] overflow-x-hidden"
+      className={`relative min-h-dvh w-full flex flex-col overflow-x-clip ${
+        customBackground
+          ? 'bg-transparent text-[#FAF6EC]'
+          : 'bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC]'
+      }`}
     >
       {/* Full-Screen Custom Background Video or Picture */}
       {customBackground && (
-        <div className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-black">
+        <div
+          data-keep-solid="true"
+          className="fixed inset-0 z-0 pointer-events-none overflow-hidden"
+        >
           {customBackground.type === 'video' ? (
             <video
+              key={customBackground.url}
+              ref={bgVideoRef}
               src={customBackground.url}
               autoPlay
               loop
               muted
               playsInline
+              preload="auto"
+              onCanPlay={() => {
+                const el = bgVideoRef.current;
+                if (el && el.paused) {
+                  void el.play().catch(() => {});
+                }
+              }}
               className="absolute inset-0 h-full w-full object-cover"
             />
           ) : (
             <img
+              key={customBackground.url}
               src={customBackground.url}
               alt="Custom Background"
               className="absolute inset-0 h-full w-full object-cover"
             />
           )}
-          <div className="absolute inset-0 bg-black/15" />
         </div>
       )}
 
@@ -4366,7 +4434,7 @@ export default function App() {
             onSaveAndroidApkConfig={isOwnerAdmin ? handleSaveAndroidApkConfig : undefined}
             onPublishAppRelease={isOwnerAdmin ? handlePublishAppRelease : undefined}
             customBackground={customBackground}
-            onSaveCustomBackground={setCustomBackground}
+            onSaveCustomBackground={handleSaveCustomBackground}
             onShowToast={showToast}
           />
         )}

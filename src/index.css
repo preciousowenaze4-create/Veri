@@ -62,6 +62,22 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+
+  /* Prevent browser / iOS / Android native video play/pause symbols and controls on wallpapers */
+  video::-webkit-media-controls,
+  video::-webkit-media-controls-play-button,
+  video::-webkit-media-controls-start-playback-button,
+  video::-webkit-media-controls-overlay-play-button,
+  video::-webkit-media-controls-enclosure,
+  video::-webkit-media-controls-panel,
+  video::-webkit-media-controls-current-time-display,
+  video::-webkit-media-controls-time-remaining-display {
+    display: none !important;
+    -webkit-appearance: none !important;
+    opacity: 0 !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
 }
 
 .tabular-nums {
@@ -94,25 +110,25 @@
   background-color: transparent !important;
 }
 
-[data-custom-bg="true"] [class*="bg-white"]:not([data-keep-solid="true"]):not([role="switch"] *),
-[data-custom-bg="true"] [class*="bg-[#FAF7F0]"]:not([data-keep-solid="true"]),
-[data-custom-bg="true"] [class*="bg-[#14120D]"]:not([data-keep-solid="true"]),
-[data-custom-bg="true"] [class*="bg-[#0B0A07]"]:not([data-keep-solid="true"]),
-[data-custom-bg="true"] [class*="bg-[#110F0A]"]:not([data-keep-solid="true"]),
-[data-custom-bg="true"] [class*="bg-[#12100B]"]:not([data-keep-solid="true"]),
-[data-custom-bg="true"] [class*="bg-[#14110A]"]:not([data-keep-solid="true"]),
-[data-custom-bg="true"] [class*="bg-[#19160F]"]:not([data-keep-solid="true"]),
-[data-custom-bg="true"] [class*="bg-[#1A160D]"]:not([data-keep-solid="true"]),
-[data-custom-bg="true"] [class*="bg-[#1A0D0E]"]:not([data-keep-solid="true"]),
-[data-custom-bg="true"] [class*="bg-[#0A0906]"]:not([data-keep-solid="true"]),
-[data-custom-bg="true"] [class*="bg-[#2A2418]"]:not([data-keep-solid="true"]),
-[data-custom-bg="true"] [class*="bg-[#D4AF37]/10"]:not([class*="hover:bg-[#D4AF37]/10"]),
-[data-custom-bg="true"] [class~="bg-[#D4AF37]/10"],
-[data-custom-bg="true"] [class~="bg-[#D4AF37]/15"],
-[data-custom-bg="true"] [class~="bg-[#D4AF37]/20"],
-[data-custom-bg="true"] [class~="dark:bg-[#D4AF37]/20"],
-[data-custom-bg="true"] [class*="bg-rose-950"],
-[data-custom-bg="true"] [class*="bg-black"]:not([data-keep-solid="true"]):not([data-custom-backdrop="true"]) {
+[data-custom-bg="true"] [class*="bg-white"]:not([data-keep-solid="true"]):not([role="dialog"] *):not([role="switch"] *),
+[data-custom-bg="true"] [class*="bg-[#FAF7F0]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-[#14120D]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-[#0B0A07]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-[#110F0A]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-[#12100B]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-[#14110A]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-[#19160F]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-[#1A160D]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-[#1A0D0E]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-[#0A0906]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-[#2A2418]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-[#D4AF37]/10"]:not([class*="hover:bg-[#D4AF37]/10"]):not([role="dialog"] *),
+[data-custom-bg="true"] [class~="bg-[#D4AF37]/10"]:not([role="dialog"] *),
+[data-custom-bg="true"] [class~="bg-[#D4AF37]/15"]:not([role="dialog"] *),
+[data-custom-bg="true"] [class~="bg-[#D4AF37]/20"]:not([role="dialog"] *),
+[data-custom-bg="true"] [class~="dark:bg-[#D4AF37]/20"]:not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-rose-950"]:not([role="dialog"] *),
+[data-custom-bg="true"] [class*="bg-black"]:not([data-keep-solid="true"]):not([data-custom-backdrop="true"]):not([role="dialog"] *) {
   background-color: transparent !important;
   background-image: none !important;
   backdrop-filter: none !important;
@@ -121,7 +137,7 @@
 }
 
 [data-custom-bg="true"] [data-custom-backdrop="true"] {
-  background-color: rgba(0, 0, 0, 0.14) !important;
+  background-color: rgba(0, 0, 0, 0.45) !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }

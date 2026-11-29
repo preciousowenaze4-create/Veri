@@ -3160,18 +3160,24 @@ export function createApiApp() {
   globalBgEmitter.setMaxListeners(1000);
 
   function getMediaStorageDir(): string {
-    const preferred = path.resolve(process.cwd(), '.veribox-media');
+    const publicBg = path.resolve(process.cwd(), 'public', 'backgrounds');
     try {
-      fs.mkdirSync(preferred, { recursive: true });
-      return preferred;
+      fs.mkdirSync(publicBg, { recursive: true });
+      return publicBg;
     } catch {
-      const fallback = '/tmp/veribox-media';
+      const preferred = path.resolve(process.cwd(), '.veribox-media');
       try {
-        fs.mkdirSync(fallback, { recursive: true });
+        fs.mkdirSync(preferred, { recursive: true });
+        return preferred;
       } catch {
-        // ignore
+        const fallback = '/tmp/veribox-media';
+        try {
+          fs.mkdirSync(fallback, { recursive: true });
+        } catch {
+          // ignore
+        }
+        return fallback;
       }
-      return fallback;
     }
   }
 
@@ -3209,8 +3215,19 @@ export function createApiApp() {
       updatedBy: null,
     };
     try {
-      const cfgPath = path.join(getMediaStorageDir(), 'numbers-lock-config.json');
-      if (!fs.existsSync(cfgPath)) return empty;
+      const searchPaths = [
+        path.join(process.cwd(), 'public', 'backgrounds', 'numbers-lock-config.json'),
+        path.join(process.cwd(), '.veribox-media', 'numbers-lock-config.json'),
+        path.join(getMediaStorageDir(), 'numbers-lock-config.json'),
+      ];
+      let cfgPath: string | null = null;
+      for (const p of searchPaths) {
+        if (fs.existsSync(p)) {
+          cfgPath = p;
+          break;
+        }
+      }
+      if (!cfgPath) return empty;
       const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Partial<ServerNumbersLockConfig>;
       return {
         locked: Boolean(parsed.locked),
@@ -3267,8 +3284,19 @@ export function createApiApp() {
       slots: [null, null, null],
     };
     try {
-      const cfgPath = path.join(getMediaStorageDir(), 'global-bg-config.json');
-      if (!fs.existsSync(cfgPath)) return empty;
+      const searchPaths = [
+        path.join(process.cwd(), 'public', 'backgrounds', 'global-bg-config.json'),
+        path.join(process.cwd(), '.veribox-media', 'global-bg-config.json'),
+        path.join(getMediaStorageDir(), 'global-bg-config.json'),
+      ];
+      let cfgPath: string | null = null;
+      for (const p of searchPaths) {
+        if (fs.existsSync(p)) {
+          cfgPath = p;
+          break;
+        }
+      }
+      if (!cfgPath) return empty;
       const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Partial<ServerGlobalBackgroundConfig>;
       const slots: [
         ServerGlobalBackgroundSlot | null,
@@ -3295,8 +3323,9 @@ export function createApiApp() {
           }
         }
       }
+      const hasPopulated = slots.some(Boolean);
       return {
-        enabled: Boolean(parsed.enabled),
+        enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : hasPopulated,
         intervalMinutes:
           typeof parsed.intervalMinutes === 'number' && parsed.intervalMinutes >= 1
             ? Math.min(1440, Math.round(parsed.intervalMinutes))
@@ -3320,8 +3349,19 @@ export function createApiApp() {
     updatedBy?: string | null
   ): Promise<void> {
     try {
-      const cfgPath = path.join(getMediaStorageDir(), 'global-bg-config.json');
-      fs.writeFileSync(cfgPath, JSON.stringify(globalBackgroundConfig, null, 2), 'utf8');
+      const targetPaths = [
+        path.join(process.cwd(), 'public', 'backgrounds', 'global-bg-config.json'),
+        path.join(process.cwd(), '.veribox-media', 'global-bg-config.json'),
+        path.join(getMediaStorageDir(), 'global-bg-config.json'),
+      ];
+      for (const p of targetPaths) {
+        try {
+          fs.mkdirSync(path.dirname(p), { recursive: true });
+          fs.writeFileSync(p, JSON.stringify(globalBackgroundConfig, null, 2), 'utf8');
+        } catch {
+          // non-blocking
+        }
+      }
     } catch {
       // non-blocking
     }
@@ -10389,9 +10429,22 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     }
 
     const mimeType = slotEntry.mimeType || (slotEntry.type === 'image' ? 'image/png' : 'video/mp4');
-    const localPath = slotEntry.localFileName
-      ? path.join(getMediaStorageDir(), path.basename(slotEntry.localFileName))
-      : null;
+    const baseName = slotEntry.localFileName ? path.basename(slotEntry.localFileName) : null;
+    const candidateDirs = [
+      getMediaStorageDir(),
+      path.resolve(process.cwd(), 'public', 'backgrounds'),
+      path.resolve(process.cwd(), '.veribox-media'),
+    ];
+    let localPath: string | null = null;
+    if (baseName) {
+      for (const dir of candidateDirs) {
+        const candidate = path.join(dir, baseName);
+        if (fs.existsSync(candidate)) {
+          localPath = candidate;
+          break;
+        }
+      }
+    }
 
     if (localPath && fs.existsSync(localPath)) {
       const stat = fs.statSync(localPath);
@@ -10425,6 +10478,21 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     if (slotEntry.remoteUrl) {
       res.redirect(302, slotEntry.remoteUrl);
       return;
+    }
+
+    if (slotEntry.storagePath) {
+      try {
+        const sb = getSupabaseAdminClient();
+        if (sb) {
+          const { data: pubData } = sb.storage.from(GLOBAL_MEDIA_BUCKET).getPublicUrl(slotEntry.storagePath);
+          if (pubData?.publicUrl) {
+            res.redirect(302, pubData.publicUrl);
+            return;
+          }
+        }
+      } catch {
+        // non-blocking
+      }
     }
 
     res.status(404).end();
@@ -10476,19 +10544,41 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     const mediaDir = getMediaStorageDir();
     const localPath = path.join(mediaDir, localFileName);
 
-    // Clean up old file in this slot if present
+    // Clean up old file in this slot if present across both locations
     const prevSlot = globalBackgroundConfig.slots[slotNum];
     if (prevSlot?.localFileName) {
-      const prevLocal = path.join(mediaDir, path.basename(prevSlot.localFileName));
-      try {
-        if (fs.existsSync(prevLocal)) fs.unlinkSync(prevLocal);
-      } catch {
-        // non-blocking
+      const prevName = path.basename(prevSlot.localFileName);
+      for (const dir of [
+        mediaDir,
+        path.resolve(process.cwd(), 'public', 'backgrounds'),
+        path.resolve(process.cwd(), '.veribox-media'),
+      ]) {
+        try {
+          const prevLocal = path.join(dir, prevName);
+          if (fs.existsSync(prevLocal)) fs.unlinkSync(prevLocal);
+        } catch {
+          // non-blocking
+        }
       }
     }
 
     try {
       fs.writeFileSync(localPath, bodyBuf);
+      const secondaryDir = mediaDir.includes('public/backgrounds')
+        ? path.resolve(process.cwd(), '.veribox-media')
+        : path.resolve(process.cwd(), 'public', 'backgrounds');
+      if (!fs.existsSync(secondaryDir)) {
+        try {
+          fs.mkdirSync(secondaryDir, { recursive: true });
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        fs.writeFileSync(path.join(secondaryDir, localFileName), bodyBuf);
+      } catch {
+        // non-blocking
+      }
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to store uploaded media file',
@@ -10603,11 +10693,18 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
     const prevSlot = globalBackgroundConfig.slots[slotNum];
     if (prevSlot?.localFileName) {
-      try {
-        const localPath = path.join(getMediaStorageDir(), path.basename(prevSlot.localFileName));
-        if (fs.existsSync(localPath)) fs.unlinkSync(localPath);
-      } catch {
-        // non-blocking
+      const prevName = path.basename(prevSlot.localFileName);
+      for (const dir of [
+        getMediaStorageDir(),
+        path.resolve(process.cwd(), 'public', 'backgrounds'),
+        path.resolve(process.cwd(), '.veribox-media'),
+      ]) {
+        try {
+          const localPath = path.join(dir, prevName);
+          if (fs.existsSync(localPath)) fs.unlinkSync(localPath);
+        } catch {
+          // non-blocking
+        }
       }
     }
     if (sb && prevSlot?.storagePath) {

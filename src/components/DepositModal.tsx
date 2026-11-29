@@ -191,7 +191,10 @@ export function DepositModal({
       />
 
       {/* Modal Container */}
-      <div className="relative z-10 w-full max-w-lg overflow-hidden rounded-3xl border border-[#D4AF37]/35 bg-white shadow-2xl dark:bg-[#14120D]">
+      <div
+        data-keep-solid="true"
+        className="relative z-10 w-full max-w-lg overflow-hidden rounded-3xl border border-[#D4AF37]/35 bg-white shadow-2xl dark:bg-[#14120D]"
+      >
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-[#D4AF37]/20 p-4 sm:p-5">
           <div className="flex items-center gap-2.5">

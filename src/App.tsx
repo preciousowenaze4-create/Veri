@@ -417,6 +417,11 @@ export default function App() {
   const [resolvedActiveBg, setResolvedActiveBg] = useState<ResolvedActiveBackground | null>(null);
   const activeBgObjectUrlRef = useRef<string | null>(null);
 
+  // When an overlay (Sign In / Get Started or Corner Menu) is open, remove the rest of the homepage
+  // and buttons so only the live wallpaper and modal/drawer stand cleanly on screen without visual clutter.
+  const isOverlayOpen = Boolean(authModalOpen || drawerOpen);
+  const isBackgroundHidden = Boolean(isOverlayOpen || depositModalOpen || wallpaperModalOpen);
+
   const handleChangeBgSourcePreference = useCallback((pref: BackgroundSourcePreference) => {
     setBgSourcePreference(pref);
     try {
@@ -4434,46 +4439,50 @@ export default function App() {
       />
 
       <div className="relative z-10 flex flex-1 min-h-0 flex-col w-full overflow-hidden">
-        <TopBar
-        isAuthenticated={isAuthenticated}
-        userEmail={authUser?.email ?? null}
-        userName={
-          (authUser?.user_metadata?.full_name as string | undefined) ||
-          (authUser?.user_metadata?.name as string | undefined) ||
-          null
-        }
-        avatarUrl={(authUser?.user_metadata?.avatar_url as string | undefined) || null}
-        walletBalance={walletBalance}
-        onOpenDrawer={() => setDrawerOpen(true)}
-        onOpenDeposit={() =>
-          requireAuth('Sign in to fund your Naira wallet', () => setDepositModalOpen(true))
-        }
-        onOpenProfile={() => {
-          setProfileInitialSubTab('account');
-          setActiveTab('profile');
-          if (authUser) {
-            void fetchUserTransfers();
-          }
-          if (isOwnerAdmin) {
-            void fetchAdminDiagnostics(true);
-            void fetchAdminUsers();
-            void fetchAdminTransfers();
-            void fetchAndroidApkConfig();
-          }
-        }}
-        onOpenAuth={() => openAuthModal()}
-      />
+        {!isOverlayOpen && (
+          <>
+            <TopBar
+              isAuthenticated={isAuthenticated}
+              userEmail={authUser?.email ?? null}
+              userName={
+                (authUser?.user_metadata?.full_name as string | undefined) ||
+                (authUser?.user_metadata?.name as string | undefined) ||
+                null
+              }
+              avatarUrl={(authUser?.user_metadata?.avatar_url as string | undefined) || null}
+              walletBalance={walletBalance}
+              onOpenDrawer={() => setDrawerOpen(true)}
+              onOpenDeposit={() =>
+                requireAuth('Sign in to fund your Naira wallet', () => setDepositModalOpen(true))
+              }
+              onOpenProfile={() => {
+                setProfileInitialSubTab('account');
+                setActiveTab('profile');
+                if (authUser) {
+                  void fetchUserTransfers();
+                }
+                if (isOwnerAdmin) {
+                  void fetchAdminDiagnostics(true);
+                  void fetchAdminUsers();
+                  void fetchAdminTransfers();
+                  void fetchAndroidApkConfig();
+                }
+              }}
+              onOpenAuth={() => openAuthModal()}
+            />
 
-      <AndroidInstallBanner />
+            <AndroidInstallBanner />
 
-      <PhoneNotificationAccessBanner
-        userId={walletUserId}
-        email={authUser?.email || activeEmail?.address || null}
-        getAccessToken={getAuthAccessToken}
-        onResult={(_granted, message) => {
-          showToast(message);
-        }}
-      />
+            <PhoneNotificationAccessBanner
+              userId={walletUserId}
+              email={authUser?.email || activeEmail?.address || null}
+              getAccessToken={getAuthAccessToken}
+              onResult={(_granted, message) => {
+                showToast(message);
+              }}
+            />
+          </>
+        )}
 
       <CornerDrawer
         open={drawerOpen}
@@ -4704,7 +4713,7 @@ export default function App() {
       )}
 
       {pendingAppealVerifyToken ? (
-        <main className="app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-lg px-4 py-10">
+        <main className={isBackgroundHidden ? 'hidden' : 'app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-lg px-4 py-10'}>
           <div className="w-full rounded-3xl border border-[#D4AF37]/40 bg-white p-6 shadow-2xl space-y-4 dark:bg-[#14120D]">
             <div className="flex items-start gap-3">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#D4AF37]/15 text-[#8A6208] dark:text-[#F5D77A]">
@@ -4812,7 +4821,7 @@ export default function App() {
         />
       ) : (
         <>
-          {moderationLockout?.blocked && moderationLockout.status === 'restricted' && !isOwnerAdmin && (
+          {moderationLockout?.blocked && moderationLockout.status === 'restricted' && !isOwnerAdmin && !isBackgroundHidden && (
             <div className="mx-auto mt-3 w-full max-w-7xl px-3 sm:px-6">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/50 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-800 dark:text-amber-200">
                 <div className="flex items-center gap-2">
@@ -4825,7 +4834,7 @@ export default function App() {
             </div>
           )}
 
-      <main className="app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-7xl px-3 pb-6 pt-3 sm:px-6 sm:pt-5">
+      <main className={isBackgroundHidden ? 'hidden' : 'app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-7xl px-3 pb-6 pt-3 sm:px-6 sm:pt-5'}>
         {activeTab === 'home' && (
           <HomeEmailTab
             emailDomain={emailDomain}
@@ -5194,26 +5203,28 @@ export default function App() {
         )}
       </main>
 
-      <BottomNav
-        activeTab={activeTab}
-        unreadEmailCount={unreadEmailCount}
-        numbersLocked={Boolean(numbersLock.locked)}
-        onChange={(tab) => {
-          if (tab === 'profile') {
-            setProfileInitialSubTab('account');
-            if (authUser) {
-              void fetchUserTransfers();
+      {!isBackgroundHidden && (
+        <BottomNav
+          activeTab={activeTab}
+          unreadEmailCount={unreadEmailCount}
+          numbersLocked={Boolean(numbersLock.locked)}
+          onChange={(tab) => {
+            if (tab === 'profile') {
+              setProfileInitialSubTab('account');
+              if (authUser) {
+                void fetchUserTransfers();
+              }
+              if (isOwnerAdmin) {
+                void fetchAdminDiagnostics(true);
+                void fetchAdminUsers();
+                void fetchAdminTransfers();
+                void fetchAndroidApkConfig();
+              }
             }
-            if (isOwnerAdmin) {
-              void fetchAdminDiagnostics(true);
-              void fetchAdminUsers();
-              void fetchAdminTransfers();
-              void fetchAndroidApkConfig();
-            }
-          }
-          setActiveTab(tab);
-        }}
-      />
+            setActiveTab(tab);
+          }}
+        />
+      )}
         </>
       )}
       </div>

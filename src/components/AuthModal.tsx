@@ -209,7 +209,10 @@ export function AuthModal({
       />
 
       {/* Modal Container */}
-      <div className="relative z-10 w-full max-w-md overflow-hidden rounded-3xl border border-[#D4AF37]/40 bg-white shadow-2xl dark:bg-[#14120D]">
+      <div
+        data-keep-solid="true"
+        className="relative z-10 w-full max-w-md overflow-hidden rounded-3xl border border-[#D4AF37]/50 bg-[#FAF7F0] shadow-2xl dark:bg-[#14120D]"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#D4AF37]/20 p-4 sm:p-5">
           <div className="flex items-center gap-3 min-w-0">

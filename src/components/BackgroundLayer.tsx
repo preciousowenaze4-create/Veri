@@ -374,8 +374,11 @@ export function BackgroundLayer({
     const resumeVideos = () => {
       if (document.visibilityState === 'hidden') return;
       for (const el of Object.values(videoElsRef.current)) {
-        if (el && el.paused) {
-          void el.play().catch(() => {});
+        if (el) {
+          el.muted = true;
+          if (el.paused) {
+            void el.play().catch(() => {});
+          }
         }
       }
     };
@@ -415,7 +418,13 @@ export function BackgroundLayer({
               <video
                 ref={(el) => {
                   if (el) {
+                    el.muted = true;
+                    el.defaultMuted = true;
+                    el.playsInline = true;
                     videoElsRef.current[layer.uid] = el;
+                    if (el.paused) {
+                      void el.play().catch(() => {});
+                    }
                   } else {
                     delete videoElsRef.current[layer.uid];
                   }
@@ -425,17 +434,26 @@ export function BackgroundLayer({
                 loop
                 muted
                 playsInline
+                controls={false}
+                controlsList="nofullscreen nodownload noremoteplayback noplaybackrate"
+                disablePictureInPicture
+                disableRemotePlayback
+                tabIndex={-1}
+                aria-hidden="true"
                 preload="auto"
                 onCanPlay={() => {
                   const el = videoElsRef.current[layer.uid];
-                  if (el && el.paused) {
-                    void el.play().catch(() => {});
+                  if (el) {
+                    el.muted = true;
+                    if (el.paused) {
+                      void el.play().catch(() => {});
+                    }
                   }
                 }}
                 onPlaying={() => {
                   markLayerReady(layer.uid);
                 }}
-                className="h-full w-full object-cover"
+                className="h-full w-full object-cover pointer-events-none select-none"
               />
             ) : (
               <img

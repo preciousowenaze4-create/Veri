@@ -391,7 +391,10 @@ export function WallpaperSubscriptionModal({
       />
 
       {/* Luxury Obsidian & Gold Promo Sheet (Isolated from Custom-Bg transparency CSS) */}
-      <div className="relative z-10 flex max-h-[92dvh] w-full max-w-[440px] flex-col overflow-hidden rounded-[28px] border border-[#D4AF37]/30 bg-gradient-to-b from-[#1D1912] via-[#13110C] to-[#0D0B08] text-[#FAF6EC] shadow-[0_24px_80px_rgba(0,0,0,0.85)]">
+      <div
+        data-keep-solid="true"
+        className="relative z-10 flex max-h-[92dvh] w-full max-w-[440px] flex-col overflow-hidden rounded-[28px] border border-[#D4AF37]/30 bg-gradient-to-b from-[#1D1912] via-[#13110C] to-[#0D0B08] text-[#FAF6EC] shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
+      >
         {/* Subtle Gold Ambient Glow */}
         <div
           aria-hidden="true"

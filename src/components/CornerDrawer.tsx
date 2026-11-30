@@ -78,10 +78,7 @@ export function CornerDrawer({
         className="fixed inset-0 z-10 bg-black/65 backdrop-blur-xs transition-opacity"
         onClick={onClose}
       />
-      <aside
-        data-keep-solid="true"
-        className="relative z-20 flex h-full w-80 max-w-[85vw] flex-col border-r border-[#D4AF37]/40 bg-[#FAF7F0]/90 backdrop-blur-2xl shadow-2xl dark:border-[#D4AF37]/35 dark:bg-[#110F0A]/90"
-      >
+      <aside className="relative z-20 flex h-full w-80 max-w-[85vw] flex-col border-r border-[#D4AF37]/35 bg-[#FAF7F0] shadow-2xl dark:border-[#D4AF37]/30 dark:bg-[#110F0A]">
         <div className="flex items-center justify-between border-b border-[#D4AF37]/20 px-4 py-3 pt-[max(0.75rem,env(safe-area-inset-top))]">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border-2 border-[#D4AF37] bg-[#14120D] shadow-lg shadow-[#D4AF37]/25">

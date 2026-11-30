@@ -379,22 +379,21 @@ export function WallpaperSubscriptionModal({
 
   return (
     <div
+      data-custom-backdrop="true"
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
       aria-labelledby="wallpaper-pass-title"
     >
       <div
+        data-custom-backdrop="true"
         className="fixed inset-0"
         onClick={onClose}
         aria-hidden="true"
       />
 
-      {/* Luxury Obsidian & Gold Promo Sheet (Isolated from Custom-Bg transparency CSS) */}
-      <div
-        data-keep-solid="true"
-        className="relative z-10 flex max-h-[92dvh] w-full max-w-[440px] flex-col overflow-hidden rounded-[28px] border border-[#D4AF37]/30 bg-gradient-to-b from-[#1D1912] via-[#13110C] to-[#0D0B08] text-[#FAF6EC] shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
-      >
+      {/* Luminous Gold Promo Sheet (Transparent over Live Wallpaper when custom bg active) */}
+      <div className="relative z-10 flex max-h-[92dvh] w-full max-w-[440px] flex-col overflow-hidden rounded-[28px] border border-[#D4AF37]/60 bg-gradient-to-b from-[#1D1912] via-[#13110C] to-[#0D0B08] text-[#FAF6EC] shadow-[0_24px_80px_rgba(0,0,0,0.85)]">
         {/* Subtle Gold Ambient Glow */}
         <div
           aria-hidden="true"
@@ -404,7 +403,7 @@ export function WallpaperSubscriptionModal({
         {/* Top Row: Offer Subtitle + Close Button */}
         <div className="relative flex items-center justify-between px-5 pt-4 pb-1">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg bg-[#D4AF37]/15 text-[#F5D77A]">
+            <span className="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-[#D4AF37]/45 bg-[#D4AF37]/15 text-[#F5D77A]">
               <Crown className="h-3.5 w-3.5" />
             </span>
             <p className="text-xs font-bold tracking-wide text-[#EAE2CF] truncate">
@@ -419,7 +418,7 @@ export function WallpaperSubscriptionModal({
             type="button"
             onClick={onClose}
             aria-label="Close Wallpaper Pass modal"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 text-[#FAF6EC] hover:bg-white/20 transition-colors cursor-pointer"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#D4AF37]/40 bg-white/10 text-[#FAF6EC] hover:bg-white/20 transition-colors cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -431,7 +430,7 @@ export function WallpaperSubscriptionModal({
           <div className="relative flex flex-col items-center pt-1 pb-0.5 text-center select-none">
             <span
               aria-hidden="true"
-              className="font-display text-[22px] sm:text-[26px] font-black uppercase tracking-[0.06em] text-white/20 leading-none"
+              className="font-display text-[22px] sm:text-[26px] font-black uppercase tracking-[0.06em] text-white/30 leading-none"
             >
               PERSONAL WALLPAPER
             </span>
@@ -439,7 +438,7 @@ export function WallpaperSubscriptionModal({
               <span className="font-display text-xs sm:text-sm font-black uppercase tracking-wider text-white">
                 UP TO
               </span>
-              <span className="font-display text-[52px] sm:text-[60px] font-black leading-none tracking-tight bg-gradient-to-b from-[#FCE69B] via-[#E5BE5C] to-[#C29631] bg-clip-text text-transparent tabular-nums">
+              <span className="font-display text-[52px] sm:text-[60px] font-black leading-none tracking-tight bg-gradient-to-b from-[#FCE69B] via-[#E5BE5C] to-[#C29631] bg-clip-text text-transparent drop-shadow-[0_0_16px_rgba(245,215,122,0.55)] tabular-nums">
                 {maxHeroDiscount}%
               </span>
               <span className="font-display text-xs sm:text-sm font-black uppercase tracking-wider text-white">
@@ -452,7 +451,7 @@ export function WallpaperSubscriptionModal({
           </div>
 
           {isExpiredOrRenewing && (
-            <div className="flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/12 px-3 py-2 text-[11px] font-semibold text-amber-200">
+            <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/12 px-3 py-2 text-[11px] font-semibold text-amber-200">
               <Lock className="h-3.5 w-3.5 shrink-0 text-amber-300" />
               <span>
                 Your previous pass ended — Owner broadcast is showing until you renew.
@@ -461,7 +460,7 @@ export function WallpaperSubscriptionModal({
           )}
 
           {/* Split Value Comparison Box ("You buy" -> "You get up to") */}
-          <div className="relative rounded-2xl border border-white/12 bg-[#17140E]/90 px-4 py-3.5">
+          <div className="relative rounded-2xl border border-[#D4AF37]/45 bg-[#17140E]/90 px-4 py-3.5">
             <div className="grid grid-cols-[1fr_auto_1.25fr] items-center gap-3">
               {/* Left Side: You Buy */}
               <div className="space-y-1.5">
@@ -474,18 +473,18 @@ export function WallpaperSubscriptionModal({
                     {quote.baseMonths === 1 ? 'month' : 'months'}
                   </span>
                 </div>
-                <span className="inline-block rounded-md bg-[#FAF6EC] px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-[#110F0A]">
+                <span className="inline-block rounded-md bg-[#D4AF37] px-2 py-0.5 text-[10px] font-black uppercase tracking-wide text-[#0A0906]">
                   {quote.discountPercent}% OFF
                 </span>
               </div>
 
               {/* Center Arrow Divider */}
               <div className="flex flex-col items-center justify-center">
-                <span className="h-5 w-px bg-white/12" />
-                <span className="my-1 flex h-7 w-7 items-center justify-center rounded-full border border-[#D4AF37]/45 bg-[#241E12] text-[#F5D77A]">
+                <span className="h-5 w-px bg-[#D4AF37]/35" />
+                <span className="my-1 flex h-7 w-7 items-center justify-center rounded-full border border-[#D4AF37]/60 bg-[#241E12] text-[#F5D77A]">
                   <ArrowRight className="h-3.5 w-3.5" />
                 </span>
-                <span className="h-5 w-px bg-white/12" />
+                <span className="h-5 w-px bg-[#D4AF37]/35" />
               </div>
 
               {/* Right Side: You Get */}
@@ -497,11 +496,11 @@ export function WallpaperSubscriptionModal({
                     : `${quote.baseMonths} mo · Unlimited`}
                 </p>
                 <div className="flex flex-wrap items-center gap-1 text-[10px] font-bold">
-                  <span className="rounded-md bg-white/12 px-2 py-0.5 text-white whitespace-nowrap">
+                  <span className="rounded-md border border-[#D4AF37]/40 bg-white/12 px-2 py-0.5 text-white whitespace-nowrap">
                     {quote.durationDays}d pass
                   </span>
                   <span className="text-[#A89F8C]">+</span>
-                  <span className="rounded-md bg-[#8E6F24]/55 border border-[#D4AF37]/40 px-2 py-0.5 text-[#FCE69B] whitespace-nowrap">
+                  <span className="rounded-md border border-[#D4AF37]/50 bg-[#8E6F24]/55 px-2 py-0.5 text-[#FCE69B] whitespace-nowrap">
                     {bonusChoice === 'bonus_time'
                       ? `+${quote.bonusDays}d bonus`
                       : quote.allowsVideo
@@ -517,17 +516,18 @@ export function WallpaperSubscriptionModal({
           </div>
 
           {/* Interactive Selector Box */}
-          <div className="rounded-2xl border border-white/12 bg-[#0E0C08]/95 p-3.5 sm:p-4 space-y-3">
+          <div className="rounded-2xl border border-[#D4AF37]/45 bg-[#0E0C08]/95 p-3.5 sm:p-4 space-y-3">
             {/* Row 1: Plan */}
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-bold text-[#FAF6EC] shrink-0">Plan</span>
-              <div className="inline-flex items-center rounded-xl border border-white/10 bg-[#17140E] p-1">
+              <div className="inline-flex items-center gap-1 rounded-xl border border-[#D4AF37]/35 bg-[#17140E] p-1">
                 <button
                   type="button"
+                  data-selected={planTier === 'standard' ? 'true' : undefined}
                   onClick={() => setPlanTier('standard')}
                   className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     planTier === 'standard'
-                      ? 'bg-[#352F23] text-white shadow-xs'
+                      ? 'border border-[#D4AF37]/75 bg-[#352F23] text-white shadow-xs'
                       : 'text-[#9E9582] hover:text-white'
                   }`}
                 >
@@ -536,10 +536,11 @@ export function WallpaperSubscriptionModal({
                 </button>
                 <button
                   type="button"
+                  data-selected={planTier === 'pro' ? 'true' : undefined}
                   onClick={() => setPlanTier('pro')}
                   className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     planTier === 'pro'
-                      ? 'bg-[#352F23] text-[#FCE69B] shadow-xs'
+                      ? 'border border-[#D4AF37]/75 bg-[#352F23] text-[#FCE69B] shadow-xs'
                       : 'text-[#9E9582] hover:text-white'
                   }`}
                 >
@@ -557,17 +558,18 @@ export function WallpaperSubscriptionModal({
                   Auto-locks on expiry
                 </span>
               </div>
-              <div className="grid grid-cols-4 gap-1 rounded-xl border border-white/10 bg-[#17140E] p-1">
+              <div className="grid grid-cols-4 gap-1 rounded-xl border border-[#D4AF37]/35 bg-[#17140E] p-1">
                 {PERIOD_OPTIONS.map((opt) => {
                   const selected = billingPeriod === opt.id;
                   return (
                     <button
                       key={opt.id}
                       type="button"
+                      data-selected={selected ? 'true' : undefined}
                       onClick={() => setBillingPeriod(opt.id)}
                       className={`min-h-[36px] rounded-lg px-1.5 py-1 text-[11px] sm:text-xs font-extrabold transition-colors whitespace-nowrap text-center cursor-pointer ${
                         selected
-                          ? 'bg-[#352F23] text-white shadow-xs ring-1 ring-[#D4AF37]/40'
+                          ? 'border border-[#D4AF37]/75 bg-[#352F23] text-white shadow-xs'
                           : 'text-[#9E9582] hover:text-white'
                       }`}
                     >
@@ -583,13 +585,14 @@ export function WallpaperSubscriptionModal({
               <span className="text-xs font-bold text-[#FAF6EC] shrink-0">
                 Choose your bonus
               </span>
-              <div className="inline-flex items-center rounded-xl border border-white/10 bg-[#17140E] p-1">
+              <div className="inline-flex items-center gap-1 rounded-xl border border-[#D4AF37]/35 bg-[#17140E] p-1">
                 <button
                   type="button"
+                  data-selected={bonusChoice === 'bonus_time' ? 'true' : undefined}
                   onClick={() => setBonusChoice('bonus_time')}
                   className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] sm:text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     bonusChoice === 'bonus_time'
-                      ? 'bg-[#352F23] text-[#FCE69B] shadow-xs'
+                      ? 'border border-[#D4AF37]/75 bg-[#352F23] text-[#FCE69B] shadow-xs'
                       : 'text-[#9E9582] hover:text-white'
                   }`}
                 >
@@ -598,10 +601,11 @@ export function WallpaperSubscriptionModal({
                 </button>
                 <button
                   type="button"
+                  data-selected={bonusChoice === 'hd_swaps' ? 'true' : undefined}
                   onClick={() => setBonusChoice('hd_swaps')}
                   className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] sm:text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     bonusChoice === 'hd_swaps'
-                      ? 'bg-[#352F23] text-[#FCE69B] shadow-xs'
+                      ? 'border border-[#D4AF37]/75 bg-[#352F23] text-[#FCE69B] shadow-xs'
                       : 'text-[#9E9582] hover:text-white'
                   }`}
                 >
@@ -612,7 +616,7 @@ export function WallpaperSubscriptionModal({
             </div>
 
             {/* Price Line (Affordable Nigerian Naira) */}
-            <div className="pt-1 border-t border-white/8">
+            <div className="pt-1 border-t border-[#D4AF37]/25">
               <div className="flex flex-wrap items-baseline gap-2.5">
                 <span className="font-display text-3xl sm:text-[34px] font-black tracking-tight text-white tabular-nums">
                   ₦{quote.amountNgn.toLocaleString('en-US')}

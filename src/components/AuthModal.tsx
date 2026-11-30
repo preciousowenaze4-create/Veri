@@ -209,10 +209,7 @@ export function AuthModal({
       />
 
       {/* Modal Container */}
-      <div
-        data-keep-solid="true"
-        className="relative z-10 w-full max-w-md overflow-hidden rounded-3xl border border-[#D4AF37]/50 bg-[#FAF7F0]/90 backdrop-blur-2xl shadow-2xl dark:bg-[#14120D]/90"
-      >
+      <div className="relative z-10 w-full max-w-md overflow-hidden rounded-3xl border border-[#D4AF37]/50 bg-[#FAF7F0] shadow-2xl dark:bg-[#14120D]">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[#D4AF37]/20 p-4 sm:p-5">
           <div className="flex items-center gap-3 min-w-0">
@@ -298,6 +295,7 @@ export function AuthModal({
           <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#D4AF37]/25 bg-[#FAF7F0] p-1 dark:bg-[#0B0A07]">
             <button
               type="button"
+              data-selected={mode === 'signin' ? 'true' : undefined}
               onClick={() => {
                 setMode('signin');
                 setError(null);
@@ -312,6 +310,7 @@ export function AuthModal({
             </button>
             <button
               type="button"
+              data-selected={mode === 'signup' ? 'true' : undefined}
               onClick={() => {
                 setMode('signup');
                 setError(null);

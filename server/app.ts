@@ -10600,13 +10600,21 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           });
         }
         storagePath = `slots/${localFileName}`;
-        const { error: upErr } = await sb.storage
+        let uploadRes = await sb.storage
           .from(GLOBAL_MEDIA_BUCKET)
           .upload(storagePath, bodyBuf, {
             contentType: rawMime,
             upsert: true,
           });
-        if (!upErr) {
+        if (uploadRes.error) {
+          uploadRes = await sb.storage
+            .from(GLOBAL_MEDIA_BUCKET)
+            .upload(storagePath, bodyBuf, {
+              contentType: isVideo ? 'video/mp4' : 'image/png',
+              upsert: true,
+            });
+        }
+        if (!uploadRes.error) {
           const { data: pubData } = sb.storage.from(GLOBAL_MEDIA_BUCKET).getPublicUrl(storagePath);
           if (pubData?.publicUrl) {
             remoteUrl = pubData.publicUrl;
@@ -10634,7 +10642,6 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       sizeBytes: bodyBuf.length,
       uploadedAt: nowIso,
     };
-    globalBackgroundConfig.enabled = true;
     globalBackgroundConfig.updatedAt = nowIso;
 
     await persistGlobalBgConfig(sb, verified.email);

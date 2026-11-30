@@ -104,31 +104,41 @@
    Custom background video/picture active mode:
    Zero-board transparency with high-definition ink shaping so every word,
    button label, OTP number, and tab title stands sharply over bright or
-   dark uploaded photos and videos.
+   dark uploaded photos and videos — including modals, drawers, and payment.
    ========================================================================== */
 [data-custom-bg="true"] {
   background-color: transparent !important;
 }
 
-[data-custom-bg="true"] [class*="bg-white"]:not([data-keep-solid="true"]):not([role="dialog"] *):not([role="switch"] *),
-[data-custom-bg="true"] [class*="bg-[#FAF7F0]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-[#14120D]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-[#0B0A07]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-[#110F0A]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-[#12100B]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-[#14110A]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-[#19160F]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-[#1A160D]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-[#1A0D0E]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-[#0A0906]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-[#2A2418]"]:not([data-keep-solid="true"]):not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-[#D4AF37]/10"]:not([class*="hover:bg-[#D4AF37]/10"]):not([role="dialog"] *),
-[data-custom-bg="true"] [class~="bg-[#D4AF37]/10"]:not([role="dialog"] *),
-[data-custom-bg="true"] [class~="bg-[#D4AF37]/15"]:not([role="dialog"] *),
-[data-custom-bg="true"] [class~="bg-[#D4AF37]/20"]:not([role="dialog"] *),
-[data-custom-bg="true"] [class~="dark:bg-[#D4AF37]/20"]:not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-rose-950"]:not([role="dialog"] *),
-[data-custom-bg="true"] [class*="bg-black"]:not([data-keep-solid="true"]):not([data-custom-backdrop="true"]):not([role="dialog"] *) {
+[data-custom-bg="true"] [class*="bg-white"]:not([data-keep-solid="true"]):not([role="switch"] *),
+[data-custom-bg="true"] [class*="bg-[#FAF7F0]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#FAF6EC]"]:not([data-keep-solid="true"]):not([class~="bg-[#D4AF37]"]),
+[data-custom-bg="true"] [class*="bg-[#14120D]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#0B0A07]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#110F0A]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#12100B]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#14110A]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#19160F]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#1A160D]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#1A0D0E]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#0A0906]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#2A2418]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#1D1912]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#13110C]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#0D0B08]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#0E0C08]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#17140E]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#241E12]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#352F23]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="bg-[#8E6F24]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="from-[#1D1912]"]:not(.bg-clip-text),
+[data-custom-bg="true"] [class*="bg-[#D4AF37]/10"]:not([class*="hover:bg-[#D4AF37]/10"]),
+[data-custom-bg="true"] [class~="bg-[#D4AF37]/10"],
+[data-custom-bg="true"] [class~="bg-[#D4AF37]/15"],
+[data-custom-bg="true"] [class~="bg-[#D4AF37]/20"],
+[data-custom-bg="true"] [class~="dark:bg-[#D4AF37]/20"],
+[data-custom-bg="true"] [class*="bg-rose-950"],
+[data-custom-bg="true"] [class*="bg-black"]:not([data-keep-solid="true"]):not([data-custom-backdrop="true"]) {
   background-color: transparent !important;
   background-image: none !important;
   backdrop-filter: none !important;
@@ -136,14 +146,20 @@
   box-shadow: none !important;
 }
 
-[data-custom-bg="true"] [data-custom-backdrop="true"] {
-  background-color: rgba(0, 0, 0, 0.45) !important;
+[data-custom-bg="true"] [data-custom-backdrop="true"],
+[data-custom-bg="true"] [role="dialog"][class*="bg-black"] {
+  background-color: transparent !important;
+  background-image: none !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
 
 [data-custom-bg="true"] [class*="border-[#D4AF37]"] {
   border-color: rgba(255, 224, 118, 0.72) !important;
+}
+
+[data-custom-bg="true"] [data-selected="true"] {
+  border: 1.5px solid rgba(255, 224, 118, 0.85) !important;
 }
 
 [data-custom-bg="true"] button[class~="bg-[#D4AF37]/15"],
@@ -177,7 +193,8 @@
 [data-custom-bg="true"] [class*="text-[#4F4736]"],
 [data-custom-bg="true"] [class*="text-[#2A2418]"],
 [data-custom-bg="true"] [class*="text-[#4A4231]"],
-[data-custom-bg="true"] [class*="text-[#FAF6EC]"] {
+[data-custom-bg="true"] [class*="text-[#FAF6EC]"],
+[data-custom-bg="true"] [class*="text-white"]:not(.text-transparent) {
   color: #FFFFFF !important;
   text-shadow:
     0 1px 1.5px rgba(0, 0, 0, 0.98),
@@ -190,6 +207,9 @@
 [data-custom-bg="true"] [class*="text-[#7B6F57]"],
 [data-custom-bg="true"] [class*="text-[#8A7F6A]"],
 [data-custom-bg="true"] [class*="text-[#8F8673]"],
+[data-custom-bg="true"] [class*="text-[#9E9582]"],
+[data-custom-bg="true"] [class*="text-[#BDB39E]"],
+[data-custom-bg="true"] [class*="text-[#8D8472]"],
 [data-custom-bg="true"] [class*="text-[#A89F8C]"],
 [data-custom-bg="true"] [class*="text-[#D5CCB8]"],
 [data-custom-bg="true"] [class*="text-[#EAE2CF]"] {
@@ -205,6 +225,8 @@
 [data-custom-bg="true"] [class*="text-[#9A6F09]"],
 [data-custom-bg="true"] [class*="text-[#B48811]"],
 [data-custom-bg="true"] [class*="text-[#D4AF37]"],
+[data-custom-bg="true"] [class*="text-[#E5BE5C]"],
+[data-custom-bg="true"] [class*="text-[#FCE69B]"],
 [data-custom-bg="true"] [class*="text-[#F5D77A]"] {
   color: #FFE074 !important;
   font-weight: 700 !important;
@@ -238,9 +260,11 @@
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85) !important;
 }
 
-/* Solid gold buttons (Generate, Deposit, Send, Copy): keep crisp jet-black ink inside */
-[data-custom-bg="true"] [class*="text-[#0A0906]"],
-[data-custom-bg="true"] [class*="text-[#0A0906]"] * {
+/* Solid gold buttons (Generate, Deposit, Send, Copy, Get This Deal): keep crisp jet-black ink inside */
+[data-custom-bg="true"] [class*="text-[#0A0906]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="text-[#0A0906]"] *:not([data-keep-solid="true"]):not([data-keep-solid="true"] *),
+[data-custom-bg="true"] [class*="text-[#110F0A]"]:not([data-keep-solid="true"]),
+[data-custom-bg="true"] [class*="text-[#110F0A]"] *:not([data-keep-solid="true"]):not([data-keep-solid="true"] *) {
   color: #0A0906 !important;
   font-weight: 800 !important;
   text-shadow: none !important;
@@ -271,6 +295,8 @@
 }
 
 [data-custom-bg="true"] [class*="text-[#0A0906]"] svg,
+[data-custom-bg="true"] [class*="text-[#110F0A]"] svg,
 [data-custom-bg="true"] [data-keep-solid="true"] svg {
   filter: none;
 }
+

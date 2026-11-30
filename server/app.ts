@@ -8200,7 +8200,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     const resolveDoh = async (name: string, type: string): Promise<string[]> => {
       const res = await fetch(
         `https://dns.google/resolve?name=${encodeURIComponent(name)}&type=${encodeURIComponent(type)}`,
-        { signal: AbortSignal.timeout(2500) }
+        { signal: AbortSignal.timeout(1800) }
       );
       if (!res.ok) {
         throw new Error(`DNS lookup HTTP ${res.status} for ${name} (${type})`);
@@ -8237,21 +8237,25 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
             .catch(() => [] as string[]),
           dns.resolve4(domain).catch(() => [] as string[]),
         ]),
-        2500,
+        1800,
         'Native DNS lookup'
       ).catch(() => null);
 
       const [mxRecords, txtRecords, sendTxtRecords, dmarcRecords, dkimRecords, aRecords] =
         nativeResult && (nativeResult[0].length > 0 || nativeResult[1].length > 0)
           ? nativeResult
-          : await Promise.all([
-              resolveDoh(domain, 'MX'),
-              resolveDoh(domain, 'TXT'),
-              resolveDoh(`send.${domain}`, 'TXT').catch(() => [] as string[]),
-              resolveDoh(`_dmarc.${domain}`, 'TXT').catch(() => [] as string[]),
-              resolveDoh(`resend._domainkey.${domain}`, 'TXT').catch(() => [] as string[]),
-              resolveDoh(domain, 'A').catch(() => [] as string[]),
-            ]);
+          : await withTimeout(
+              Promise.all([
+                resolveDoh(domain, 'MX'),
+                resolveDoh(domain, 'TXT'),
+                resolveDoh(`send.${domain}`, 'TXT').catch(() => [] as string[]),
+                resolveDoh(`_dmarc.${domain}`, 'TXT').catch(() => [] as string[]),
+                resolveDoh(`resend._domainkey.${domain}`, 'TXT').catch(() => [] as string[]),
+                resolveDoh(domain, 'A').catch(() => [] as string[]),
+              ]),
+              2400,
+              'DoH DNS lookup'
+            );
 
       const spfRecord = txtRecords.find((t) => /v=spf1/i.test(t)) || null;
       const sendSpfRecord = sendTxtRecords.find((t) => /v=spf1/i.test(t)) || null;
@@ -8328,7 +8332,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     try {
       const res = await fetch(url, {
         headers: { accept: 'application/json' },
-        signal: AbortSignal.timeout(2500),
+        signal: AbortSignal.timeout(1800),
       });
       const latencyMs = Date.now() - startedAt;
       const payload = (await res.json().catch(() => null)) as { domain?: string; error?: string } | null;
@@ -8379,7 +8383,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
         error:
           err instanceof Error
             ? err.name === 'TimeoutError' || err.name === 'AbortError'
-              ? `Live connection to https://${domain} timed out after 2500ms`
+              ? `Live connection to https://${domain} timed out`
               : `Connection to https://${domain} failed: ${err.message}`
             : `Connection to https://${domain} failed`,
       };

@@ -20,6 +20,7 @@ interface BackgroundLayerProps {
   preference: BackgroundSourcePreference;
   onResolvedBackgroundChange?: (resolved: ResolvedActiveBackground | null) => void;
   onGlobalSlotsBrokenChange?: (allBroken: boolean) => void;
+  onMediaVisualReady?: () => void;
 }
 
 interface RenderLayerItem {
@@ -86,10 +87,17 @@ export function BackgroundLayer({
   preference,
   onResolvedBackgroundChange,
   onGlobalSlotsBrokenChange,
+  onMediaVisualReady,
 }: BackgroundLayerProps) {
   const [cachedBlobUrls, setCachedBlobUrls] = useState<Record<string, string>>({});
   const cachedBlobUrlsRef = useRef<Record<string, string>>({});
   cachedBlobUrlsRef.current = cachedBlobUrls;
+  const visualNotifiedRef = useRef<boolean>(false);
+  const notifyVisualReady = useCallback(() => {
+    if (visualNotifiedRef.current) return;
+    visualNotifiedRef.current = true;
+    onMediaVisualReady?.();
+  }, [onMediaVisualReady]);
 
   const [brokenSlotIds, setBrokenSlotIds] = useState<Set<string>>(() => new Set());
   const inFlightPreloadsRef = useRef<Set<string>>(new Set());
@@ -437,11 +445,15 @@ export function BackgroundLayer({
     });
   }, [targetBackground]);
 
-  const markLayerReady = useCallback((uid: string) => {
-    setLayers((prev) =>
-      prev.map((item) => (item.uid === uid && !item.ready ? { ...item, ready: true } : item))
-    );
-  }, []);
+  const markLayerReady = useCallback(
+    (uid: string) => {
+      setLayers((prev) =>
+        prev.map((item) => (item.uid === uid && !item.ready ? { ...item, ready: true } : item))
+      );
+      notifyVisualReady();
+    },
+    [notifyVisualReady]
+  );
 
   const handleLayerMediaError = useCallback(
     (layer: RenderLayerItem) => {
@@ -534,6 +546,12 @@ export function BackgroundLayer({
       document.removeEventListener('visibilitychange', resumeVideos);
     };
   }, []);
+
+  useEffect(() => {
+    if (!targetBackground && globalConfig !== null) {
+      notifyVisualReady();
+    }
+  }, [targetBackground, globalConfig, notifyVisualReady]);
 
   if (layers.length === 0) {
     return null;

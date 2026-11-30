@@ -3282,7 +3282,7 @@ export function ProfileTab({
               </div>
             </div>
 
-            {adminError && (
+            {adminError && (typeof navigator === 'undefined' || navigator.onLine !== false) && (
               <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-2.5 font-mono text-[11px] text-rose-700 dark:text-rose-200">
                 {adminError}
               </div>

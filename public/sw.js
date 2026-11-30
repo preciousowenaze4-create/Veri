@@ -1,69 +1,162 @@
-const CACHE_NAME = 'veribox-pwa-v1';
+const CACHE_NAME = 'veribox-pwa-v2';
+const BG_MEDIA_CACHE = 'veribox-global-bg-v1';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
   '/pwa-maskable-512x512.png',
-  '/manifest.json'
+  '/apple-touch-icon.png',
+  '/icon.svg',
+  '/manifest.json',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(ASSETS_TO_CACHE);
-    }).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(ASSETS_TO_CACHE).catch(() => {}))
+      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => {
-      return Promise.all(
-        keys.map((key) => {
-          if (key !== CACHE_NAME) {
-            return caches.delete(key);
-          }
-        })
-      );
-    }).then(() => self.clients.claim())
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys.map((key) => {
+            if (key !== CACHE_NAME && key !== BG_MEDIA_CACHE) {
+              return caches.delete(key);
+            }
+          })
+        )
+      )
+      .then(() => self.clients.claim())
   );
 });
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
+async function buildRangeResponseFromFull(cachedResponse, rangeHeader) {
+  const bytes = await cachedResponse.arrayBuffer();
+  const total = bytes.byteLength;
+  const match = /bytes=(\d+)-(\d*)/i.exec(rangeHeader || '');
+  if (!match) {
+    return cachedResponse;
+  }
+  const start = Math.min(Number(match[1]) || 0, Math.max(0, total - 1));
+  const requestedEnd = match[2] ? Number(match[2]) : total - 1;
+  const end = Math.min(Number.isFinite(requestedEnd) ? requestedEnd : total - 1, Math.max(0, total - 1));
+  if (start > end || total === 0) {
+    return new Response(null, {
+      status: 416,
+      headers: { 'Content-Range': `bytes */${total}` },
+    });
+  }
+  const slice = bytes.slice(start, end + 1);
+  const contentType = cachedResponse.headers.get('Content-Type') || 'application/octet-stream';
+  return new Response(slice, {
+    status: 206,
+    statusText: 'Partial Content',
+    headers: {
+      'Content-Type': contentType,
+      'Content-Range': `bytes ${start}-${end}/${total}`,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(slice.byteLength),
+      'Cache-Control': 'public, max-age=31536000, immutable',
+    },
+  });
+}
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/') || url.pathname.includes('supabase.co')) {
+
+  // Instant cached playback (offline & cold start) for owner global wallpaper media
+  if (url.pathname.startsWith('/api/background/media/')) {
     event.respondWith(
-      fetch(event.request).catch(() => caches.match(event.request))
+      (async () => {
+        try {
+          const mediaCache = await caches.open(BG_MEDIA_CACHE);
+          const cached = await mediaCache.match(url.pathname);
+          if (cached && cached.ok) {
+            const rangeHeader = event.request.headers.get('range');
+            if (rangeHeader) {
+              return await buildRangeResponseFromFull(cached, rangeHeader);
+            }
+            return cached;
+          }
+        } catch {
+          // fall through to network
+        }
+        return fetch(event.request);
+      })()
     );
+    return;
+  }
+
+  // Network-first with saved offline fallback for owner global background config
+  if (url.pathname === '/api/background/global') {
+    event.respondWith(
+      (async () => {
+        try {
+          const netRes = await fetch(event.request);
+          if (netRes && netRes.ok) {
+            const clone = netRes.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/api/background/global', clone)).catch(() => {});
+          }
+          return netRes;
+        } catch {
+          const cached = await caches.match('/api/background/global');
+          if (cached) return cached;
+          return new Response(JSON.stringify({ enabled: false, slots: [null, null, null] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+      })()
+    );
+    return;
+  }
+
+  if (url.pathname.startsWith('/api/') || url.pathname.includes('supabase.co')) {
     return;
   }
 
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {
-        fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
-          }
-        }).catch(() => {});
+        fetch(event.request)
+          .then((networkResponse) => {
+            if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
+              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, networkResponse));
+            }
+          })
+          .catch(() => {});
         return cachedResponse;
       }
-      return fetch(event.request).then((response) => {
-        if (!response || response.status !== 200 || response.type !== 'basic') {
+      return fetch(event.request)
+        .then((response) => {
+          if (!response || response.status !== 200 || response.type !== 'basic') {
+            return response;
+          }
+          const responseToCache = response.clone();
+          caches.open(CACHE_NAME).then((cache) => {
+            cache.put(event.request, responseToCache);
+          });
           return response;
-        }
-        const responseToCache = response.clone();
-        caches.open(CACHE_NAME).then((cache) => {
-          cache.put(event.request, responseToCache);
+        })
+        .catch(() => {
+          if (event.request.mode === 'navigate') {
+            return caches.match('/index.html');
+          }
         });
-        return response;
-      }).catch(() => {
-        if (event.request.mode === 'navigate') {
-          return caches.match('/index.html');
-        }
-      });
     })
   );
 });

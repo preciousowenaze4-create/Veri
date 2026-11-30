@@ -5,10 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Loader2,
-  RefreshCw,
   ShieldAlert,
-  WifiOff,
-  X,
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
 import { BanLockoutModal } from './components/BanLockoutModal';
@@ -365,15 +362,12 @@ export default function App() {
   const [userTransfers, setUserTransfers] = useState<WalletTransferRecord[]>([]);
   const [userTransfersLoading, setUserTransfersLoading] = useState<boolean>(false);
   const [userTransfersError, setUserTransfersError] = useState<string | null>(null);
-  const [domainErrorPopup, setDomainErrorPopup] = useState<{
-    title: string;
-    errors: string[];
-    timestamp: string;
-  } | null>(null);
   const autoSwitchedAdminUserIdRef = useRef<string | null>(null);
   const adminDiagnosticsInFlightRef = useRef<boolean>(false);
-  const lastAlertedSignatureRef = useRef<string>('');
-  const dismissedAlertSignatureRef = useRef<string>('');
+  const bootStartedAtRef = useRef<number>(Date.now());
+  const splashDismissedRef = useRef<boolean>(false);
+  const [personalBgHydrated, setPersonalBgHydrated] = useState<boolean>(false);
+  const [mediaVisualReady, setMediaVisualReady] = useState<boolean>(false);
 
   const [customBackground, setCustomBackground] = useState<CustomBackgroundState | null>(() =>
     readSyncLegacyCustomBackground(walletUserId)
@@ -450,21 +444,30 @@ export default function App() {
   // Load strict per-user custom wallpaper whenever walletUserId switches (never leak across users!)
   useEffect(() => {
     let cancelled = false;
-    handleSaveCustomBackground(readSyncLegacyCustomBackground(walletUserId));
+    const syncCached = readSyncLegacyCustomBackground(walletUserId);
+    if (syncCached) {
+      handleSaveCustomBackground(syncCached);
+    }
 
-    void loadStoredCustomBackground(walletUserId).then((loaded) => {
-      if (cancelled) {
-        if (loaded?.isObjectUrl) {
-          try {
-            URL.revokeObjectURL(loaded.url);
-          } catch {
-            // Non-blocking
+    void loadStoredCustomBackground(walletUserId)
+      .then((loaded) => {
+        if (cancelled) {
+          if (loaded?.isObjectUrl) {
+            try {
+              URL.revokeObjectURL(loaded.url);
+            } catch {
+              // Non-blocking
+            }
           }
+          return;
         }
-        return;
-      }
-      handleSaveCustomBackground(loaded);
-    });
+        handleSaveCustomBackground(loaded);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setPersonalBgHydrated(true);
+        }
+      });
     return () => {
       cancelled = true;
       const activeUrl = activeBgObjectUrlRef.current;
@@ -525,8 +528,40 @@ export default function App() {
     [applyNumbersLockPayload]
   );
 
-  // Lock Safari / iOS / Android PWA pinch-zoom & gesture zooming across dashboard & inputs
+  // Lock Safari / iOS / Android PWA pinch-zoom & synchronize exact viewport height across rotation
   useEffect(() => {
+    const syncViewportMetrics = (resetScroll = false) => {
+      const vh = window.visualViewport?.height || window.innerHeight;
+      if (vh > 0) {
+        document.documentElement.style.setProperty('--app-vh', `${Math.round(vh)}px`);
+      }
+      if (resetScroll) {
+        try {
+          window.scrollTo(0, 0);
+          document.documentElement.scrollTop = 0;
+          document.body.scrollTop = 0;
+        } catch {
+          // non-blocking
+        }
+      }
+    };
+
+    let settleTimers: number[] = [];
+    const handleOrientationOrResize = () => {
+      syncViewportMetrics(true);
+      settleTimers.forEach((id) => window.clearTimeout(id));
+      settleTimers = [
+        window.setTimeout(() => syncViewportMetrics(true), 120),
+        window.setTimeout(() => syncViewportMetrics(true), 360),
+      ];
+    };
+
+    syncViewportMetrics(true);
+    window.addEventListener('resize', handleOrientationOrResize);
+    window.addEventListener('orientationchange', handleOrientationOrResize);
+    window.addEventListener('pageshow', handleOrientationOrResize);
+    window.visualViewport?.addEventListener('resize', handleOrientationOrResize);
+
     const preventGesture = (e: Event) => {
       e.preventDefault();
     };
@@ -540,6 +575,11 @@ export default function App() {
     document.addEventListener('gestureend', preventGesture, { passive: false });
     document.addEventListener('touchmove', preventPinchTouch, { passive: false });
     return () => {
+      settleTimers.forEach((id) => window.clearTimeout(id));
+      window.removeEventListener('resize', handleOrientationOrResize);
+      window.removeEventListener('orientationchange', handleOrientationOrResize);
+      window.removeEventListener('pageshow', handleOrientationOrResize);
+      window.visualViewport?.removeEventListener('resize', handleOrientationOrResize);
       document.removeEventListener('gesturestart', preventGesture);
       document.removeEventListener('gesturechange', preventGesture);
       document.removeEventListener('gestureend', preventGesture);
@@ -1180,22 +1220,23 @@ export default function App() {
   const fetchAdminDiagnostics = useCallback(
     async (silent = false) => {
       if (!isOwnerAdmin || adminDiagnosticsInFlightRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       adminDiagnosticsInFlightRef.current = true;
       if (!silent) {
         setAdminLoading(true);
+        setAdminError(null);
       }
-      setAdminError(null);
       try {
         const token = await getAuthAccessToken();
         if (!token) {
-          throw new Error('HTTP 401: Missing active Supabase session token for admin diagnostics.');
+          return;
         }
         const res = await fetch(silent ? '/api/admin/diagnostics' : '/api/admin/diagnostics?force=1', {
           cache: 'no-store',
           headers: {
             Authorization: `Bearer ${token}`,
           },
-          signal: AbortSignal.timeout(9000),
+          signal: AbortSignal.timeout(14000),
         });
         const data = await parseJsonResponse<AdminDiagnosticsResponse & { error?: string }>(res);
         if (!res.ok) {
@@ -1204,55 +1245,17 @@ export default function App() {
           );
         }
         setAdminDiagnostics(data);
-
-        const activeIssues: string[] = Array.isArray(data.connectionErrors)
-          ? [...data.connectionErrors]
-          : [];
-        if (
-          data.domainConnection &&
-          !data.domainConnection.ok &&
-          data.domainConnection.error &&
-          !activeIssues.includes(data.domainConnection.error)
-        ) {
-          activeIssues.unshift(data.domainConnection.error);
-        }
-
-        if (activeIssues.length > 0) {
-          const signature = activeIssues.join('||');
-          if (
-            signature !== lastAlertedSignatureRef.current &&
-            signature !== dismissedAlertSignatureRef.current
-          ) {
-            lastAlertedSignatureRef.current = signature;
-            setDomainErrorPopup({
-              title: `${data.environment?.emailDomain || emailDomain} Connection Alert`,
-              errors: activeIssues,
-              timestamp: data.checkedAt || new Date().toISOString(),
-            });
-          }
-        } else {
-          lastAlertedSignatureRef.current = '';
-          dismissedAlertSignatureRef.current = '';
-          setDomainErrorPopup(null);
-        }
+        setAdminError(null);
       } catch (err) {
-        const message =
-          err instanceof Error
-            ? err.name === 'TimeoutError' || err.name === 'AbortError'
-              ? 'Request timed out while loading admin diagnostics'
-              : err.message
-            : 'Failed to load admin diagnostics';
-        setAdminError(message);
-        if (
-          message !== lastAlertedSignatureRef.current &&
-          message !== dismissedAlertSignatureRef.current
-        ) {
-          lastAlertedSignatureRef.current = message;
-          setDomainErrorPopup({
-            title: `${emailDomain} Diagnostics Connection Error`,
-            errors: [message],
-            timestamp: new Date().toISOString(),
-          });
+        // Keep background polling and offline mode silent with zero intrusive error alerts
+        if (!silent && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          const message =
+            err instanceof Error
+              ? err.name === 'TimeoutError' || err.name === 'AbortError'
+                ? 'Diagnostics check took longer than expected. Tap Check to retry.'
+                : err.message
+              : 'Failed to load admin diagnostics';
+          setAdminError(message);
         }
       } finally {
         adminDiagnosticsInFlightRef.current = false;
@@ -1261,30 +1264,13 @@ export default function App() {
         }
       }
     },
-    [isOwnerAdmin, getAuthAccessToken, emailDomain]
+    [isOwnerAdmin, getAuthAccessToken]
   );
-
-  const dismissDomainErrorPopup = useCallback(async () => {
-    if (domainErrorPopup) {
-      dismissedAlertSignatureRef.current = domainErrorPopup.errors.join('||');
-    }
-    setDomainErrorPopup(null);
-    if (!isOwnerAdmin) return;
-    try {
-      const token = await getAuthAccessToken();
-      if (!token) return;
-      await fetch('/api/admin/diagnostics/clear-alerts', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-    } catch {
-      // Non-blocking
-    }
-  }, [domainErrorPopup, isOwnerAdmin, getAuthAccessToken]);
 
   const handleTestInboundPipeline = useCallback(
     async (targetAddress: string) => {
       if (!isOwnerAdmin) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       setTestingInbound(true);
       setAdminTestError(null);
       try {
@@ -1302,7 +1288,7 @@ export default function App() {
             recipientAddress: targetAddress,
             targetAddress,
           }),
-          signal: AbortSignal.timeout(10500),
+          signal: AbortSignal.timeout(12000),
         });
         const data = await parseJsonResponse<AdminInboundTestResult & { error?: string }>(res);
         if (!res.ok && typeof data.httpStatus !== 'number') {
@@ -1311,77 +1297,39 @@ export default function App() {
           );
         }
         setAdminTestResult(data);
-        const directErrors: string[] = [];
-        if (Array.isArray(data.checks)) {
-          for (const check of data.checks) {
-            if (check.ok === false) {
-              directErrors.push(`${check.label}: ${check.error || check.detail}`);
-            }
-          }
-        }
-        if (data.productionProbe && !data.productionProbe.reachable) {
-          directErrors.push(
-            `${data.productionProbe.url} -> HTTP ${data.productionProbe.httpStatus ?? 'ERR'}: ${data.productionProbe.detail}`
-          );
-        }
-        if (data.supabaseError && !directErrors.some((e) => e.includes(data.supabaseError!))) {
-          directErrors.push(data.supabaseError);
-        }
-        if (data.webhookLogError && !directErrors.some((e) => e.includes(data.webhookLogError!))) {
-          directErrors.push(data.webhookLogError);
-        }
-        if (data.inboxError && data.inboxApiOk === false) {
-          directErrors.push(data.inboxError);
-        }
-        const readinessFailed =
-          directErrors.length > 0 ||
-          data.ready === false ||
-          (typeof data.ready !== 'boolean' && data.httpStatus >= 400);
-        if (readinessFailed) {
-          setDomainErrorPopup({
-            title: `System Readiness Check Failed (${emailDomain})`,
-            errors:
-              directErrors.length > 0
-                ? directErrors
-                : [`Webhook readiness endpoint returned HTTP ${data.httpStatus}`],
-            timestamp: data.testedAt || new Date().toISOString(),
-          });
-        }
         adminDiagnosticsInFlightRef.current = false;
         await fetchAdminDiagnostics(true);
       } catch (err) {
-        const message =
-          err instanceof Error
-            ? err.name === 'TimeoutError' || err.name === 'AbortError'
-              ? 'Request timed out while checking system readiness'
-              : err.message
-            : 'System readiness check failed';
-        setAdminTestError(message);
-        setDomainErrorPopup({
-          title: `System Readiness Check Error (${emailDomain})`,
-          errors: [message],
-          timestamp: new Date().toISOString(),
-        });
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          const message =
+            err instanceof Error
+              ? err.name === 'TimeoutError' || err.name === 'AbortError'
+                ? 'Request timed out while checking system readiness'
+                : err.message
+              : 'System readiness check failed';
+          setAdminTestError(message);
+        }
       } finally {
         setTestingInbound(false);
       }
     },
-    [isOwnerAdmin, getAuthAccessToken, fetchAdminDiagnostics, emailDomain]
+    [isOwnerAdmin, getAuthAccessToken, fetchAdminDiagnostics]
   );
 
   const fetchAdminUsers = useCallback(async () => {
     if (!isOwnerAdmin) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     setAdminUsersLoading(true);
     setAdminUsersError(null);
     try {
       const token = await getAuthAccessToken();
       if (!token) {
-        throw new Error('HTTP 401: Missing active Supabase session token.');
+        return;
       }
       const res = await fetch('/api/admin/users', {
         cache: 'no-store',
         headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(9000),
+        signal: AbortSignal.timeout(12000),
       });
       const data = await parseJsonResponse<{
         users?: AdminManagedUser[];
@@ -1398,9 +1346,11 @@ export default function App() {
         setAiReviewWaitHours(data.reviewWaitHours);
       }
     } catch (err) {
-      setAdminUsersError(
-        err instanceof Error ? err.message : 'Failed to load registered users'
-      );
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        setAdminUsersError(
+          err instanceof Error ? err.message : 'Failed to load registered users'
+        );
+      }
     } finally {
       setAdminUsersLoading(false);
     }
@@ -1743,17 +1693,18 @@ export default function App() {
 
   const fetchAdminTransfers = useCallback(async () => {
     if (!isOwnerAdmin) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     setAdminTransfersLoading(true);
     setAdminTransfersError(null);
     try {
       const token = await getAuthAccessToken();
       if (!token) {
-        throw new Error('HTTP 401: Missing active Supabase session token.');
+        return;
       }
       const res = await fetch('/api/admin/transfers', {
         cache: 'no-store',
         headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(9000),
+        signal: AbortSignal.timeout(12000),
       });
       const data = await parseJsonResponse<{
         transfers?: AdminTransferRecord[];
@@ -1770,9 +1721,11 @@ export default function App() {
         setAdminTransfersError(data.probeError);
       }
     } catch (err) {
-      setAdminTransfersError(
-        err instanceof Error ? err.message : 'Failed to load transfer history'
-      );
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        setAdminTransfersError(
+          err instanceof Error ? err.message : 'Failed to load transfer history'
+        );
+      }
     } finally {
       setAdminTransfersLoading(false);
     }
@@ -1801,17 +1754,18 @@ export default function App() {
       setUserTransfersError(null);
       return;
     }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     setUserTransfersLoading(true);
     setUserTransfersError(null);
     try {
       const token = await getAuthAccessToken();
       if (!token) {
-        throw new Error('Sign in required to view your transfer history.');
+        return;
       }
       const res = await fetch('/api/wallet/transfers', {
         cache: 'no-store',
         headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(9000),
+        signal: AbortSignal.timeout(12000),
       });
       const data = await parseJsonResponse<{
         transfers?: WalletTransferRecord[];
@@ -1822,9 +1776,11 @@ export default function App() {
       }
       setUserTransfers(Array.isArray(data.transfers) ? data.transfers : []);
     } catch (err) {
-      setUserTransfersError(
-        err instanceof Error ? err.message : 'Failed to load your transfer history'
-      );
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        setUserTransfersError(
+          err instanceof Error ? err.message : 'Failed to load your transfer history'
+        );
+      }
     } finally {
       setUserTransfersLoading(false);
     }
@@ -2284,7 +2240,6 @@ export default function App() {
       }
     } else {
       autoSwitchedAdminUserIdRef.current = null;
-      lastAlertedSignatureRef.current = '';
       setAdminDiagnostics(null);
       setAdminError(null);
       setAdminTestResult(null);
@@ -2295,7 +2250,6 @@ export default function App() {
       setAdminTransfers([]);
       setAdminTransfersError(null);
       setAiBrainReport(null);
-      setDomainErrorPopup(null);
       setProfileInitialSubTab((prev) => (prev === 'admin' ? 'account' : prev));
       setActiveTab((prev) => (prev === 'admin' ? 'home' : prev));
     }
@@ -2491,8 +2445,6 @@ export default function App() {
     }
     pendingAuthActionRef.current = null;
     autoSwitchedAdminUserIdRef.current = null;
-    lastAlertedSignatureRef.current = '';
-    dismissedAlertSignatureRef.current = '';
     lastFetchedAddressRef.current = null;
     knownEmailMsgIdsRef.current = new Set();
     setEmailMessages([]);
@@ -2521,7 +2473,6 @@ export default function App() {
     setAdminUsersError(null);
     setAdminTransfers([]);
     setAdminTransfersError(null);
-    setDomainErrorPopup(null);
     setProfileInitialSubTab('account');
     setActiveTab((prev) => (prev === 'admin' ? 'home' : prev));
     setAuthModalOpen(false);
@@ -3900,6 +3851,12 @@ export default function App() {
     async (accountOverride?: TempEmailAccount | null, silent = false) => {
       const target = accountOverride ?? activeEmail;
       if (!target) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        if (!silent) {
+          setLoadingEmailMessages(false);
+        }
+        return;
+      }
       if (silent && inboxPollInFlightRef.current) return;
       inboxPollInFlightRef.current = true;
       if (!silent) {
@@ -3920,7 +3877,7 @@ export default function App() {
         const res = await fetch('/api/email/messages', {
           cache: 'no-store',
           headers,
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.timeout(10000),
         });
 
         const data = await parseJsonResponse<{
@@ -3939,13 +3896,15 @@ export default function App() {
         setLastEmailCheckedAt(new Date().toISOString());
         setEmailError(data.warning ? `Sync warning: ${data.warning}` : null);
       } catch (err) {
-        const message =
-          err instanceof Error
-            ? err.name === 'TimeoutError' || err.name === 'AbortError'
-              ? 'Request timed out while checking email inbox (8s timeout)'
-              : err.message
-            : 'Failed to load emails';
-        setEmailError(message);
+        if (!silent && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+          const message =
+            err instanceof Error
+              ? err.name === 'TimeoutError' || err.name === 'AbortError'
+                ? 'Request timed out while checking email inbox'
+                : err.message
+              : 'Failed to load emails';
+          setEmailError(message);
+        }
       } finally {
         inboxPollInFlightRef.current = false;
         if (!silent) {
@@ -4449,11 +4408,69 @@ export default function App() {
     resolvedActiveBg || personalHasVisibleMedia || ownerBroadcastHasMedia
   );
 
+  // Smoothly dismiss the pre-React VeriBox logo splash screen once auth, personal cache, and active wallpaper first frame are ready
+  useEffect(() => {
+    if (splashDismissedRef.current) return;
+    const dismissSplash = () => {
+      if (splashDismissedRef.current) return;
+      splashDismissedRef.current = true;
+      const el = document.getElementById('veribox-boot-splash');
+      if (!el) return;
+      el.classList.add('is-fading');
+      window.setTimeout(() => {
+        el.remove();
+      }, 300);
+    };
+
+    const forceTimer = window.setTimeout(dismissSplash, 950);
+
+    const readyNow = Boolean(
+      authHydrated && personalBgHydrated && (mediaVisualReady || !isCustomBgActive)
+    );
+    if (!readyNow) {
+      return () => window.clearTimeout(forceTimer);
+    }
+
+    const elapsed = Date.now() - bootStartedAtRef.current;
+    const minWait = Math.max(0, 360 - elapsed);
+    const smoothTimer = window.setTimeout(dismissSplash, minWait);
+
+    return () => {
+      window.clearTimeout(forceTimer);
+      window.clearTimeout(smoothTimer);
+    };
+  }, [authHydrated, personalBgHydrated, mediaVisualReady, isCustomBgActive]);
+
+  // Quietly re-sync wallet, moderation, inbox, and admin telemetry whenever connectivity returns
+  useEffect(() => {
+    if (!isOnline) {
+      setEmailError(null);
+      setAdminError(null);
+      return;
+    }
+    void syncServerWalletBalance();
+    void checkModerationStatus();
+    if (activeEmail) {
+      void refreshEmailInbox(activeEmail, true);
+    }
+    if (isOwnerAdmin) {
+      void fetchAdminDiagnostics(true);
+    }
+  }, [
+    isOnline,
+    syncServerWalletBalance,
+    checkModerationStatus,
+    activeEmail,
+    refreshEmailInbox,
+    isOwnerAdmin,
+    fetchAdminDiagnostics,
+  ]);
+
   return (
     <>
     <div
       data-custom-bg={isCustomBgActive}
-      className={`relative h-dvh w-full flex flex-col overflow-hidden ${
+      className={`fixed inset-0 w-full flex flex-col overflow-hidden ${
         isCustomBgActive
           ? 'bg-transparent text-[#FAF6EC]'
           : 'bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC]'
@@ -4468,6 +4485,7 @@ export default function App() {
         preference={bgSourcePreference}
         onResolvedBackgroundChange={setResolvedActiveBg}
         onGlobalSlotsBrokenChange={setAllGlobalSlotsBroken}
+        onMediaVisualReady={() => setMediaVisualReady(true)}
       />
 
       <div className="relative z-10 flex flex-1 min-h-0 flex-col w-full overflow-hidden">
@@ -4620,13 +4638,6 @@ export default function App() {
         }}
       />
 
-      {!isOnline && (
-        <div className="fixed bottom-20 left-4 z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg">
-          <WifiOff className="h-3.5 w-3.5" />
-          <span>Offline Mode — Cached shell active</span>
-        </div>
-      )}
-
       <RealtimeNotificationCenter
         items={realtimeAlerts}
         onDismiss={(item) => {
@@ -4662,85 +4673,6 @@ export default function App() {
           className="fixed left-1/2 top-16 z-40 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl border border-[#D4AF37]/40 bg-[#1A160D] px-4 py-2 text-center text-xs font-bold text-[#F5D77A] shadow-xl whitespace-normal break-words"
         >
           {toast}
-        </div>
-      )}
-
-      {isOwnerAdmin && domainErrorPopup && (
-        <div
-          role="alertdialog"
-          aria-modal="true"
-          aria-label="Domain connection error alert"
-          className="fixed inset-x-0 top-14 z-50 mx-auto w-[calc(100%-1.5rem)] max-w-xl animate-in fade-in duration-150"
-        >
-          <div className="rounded-2xl border-2 border-rose-500/80 bg-[#1A0D0E] p-4 text-rose-50 shadow-2xl">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5 min-w-0">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/20 text-rose-400">
-                  <ShieldAlert className="h-5 w-5" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-rose-300">
-                    Real-Time Domain Error Alert
-                  </p>
-                  <h2 className="font-display text-sm font-extrabold text-white truncate">
-                    {domainErrorPopup.title}
-                  </h2>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => void dismissDomainErrorPopup()}
-                aria-label="Dismiss domain error popup"
-                className="rounded-lg p-1.5 text-rose-200 hover:bg-rose-500/20 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <ul className="mt-3 space-y-1.5 max-h-40 overflow-y-auto">
-              {domainErrorPopup.errors.map((errMsg, idx) => (
-                <li
-                  key={idx}
-                  className="flex items-start gap-2 rounded-lg bg-rose-950/70 px-2.5 py-1.5 font-mono text-[11px] text-rose-100 break-words"
-                >
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-rose-400" />
-                  <span>{errMsg}</span>
-                </li>
-              ))}
-            </ul>
-
-            <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => void fetchAdminDiagnostics(false)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-1.5 text-xs font-bold text-rose-100 hover:bg-rose-500/30 cursor-pointer"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${adminLoading ? 'animate-spin' : ''}`} />
-                <span>Re-check Domain</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (!isOwnerAdmin) return;
-                  setProfileInitialSubTab('admin');
-                  setActiveTab('profile');
-                  void fetchAdminDiagnostics(false);
-                  void fetchAdminUsers();
-                  void fetchAdminTransfers();
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-rose-400 cursor-pointer"
-              >
-                <span>Open Owner Admin</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void dismissDomainErrorPopup()}
-                className="rounded-xl px-2.5 py-1.5 text-xs font-bold text-rose-200 hover:bg-white/10 cursor-pointer"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
@@ -4866,7 +4798,7 @@ export default function App() {
             </div>
           )}
 
-      <main className={isBackgroundHidden ? 'hidden' : 'app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-7xl px-3 pb-24 pt-3 sm:px-6 sm:pt-5'}>
+      <main className={isBackgroundHidden ? 'hidden' : 'app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-7xl px-3 pb-7 pt-3 sm:px-6 sm:pt-5'}>
         {activeTab === 'home' && (
           <HomeEmailTab
             emailDomain={emailDomain}

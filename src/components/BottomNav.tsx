@@ -25,9 +25,9 @@ export function BottomNav({
   return (
     <nav
       aria-label="Primary bottom navigation"
-      className="fixed bottom-0 left-0 right-0 z-45 shrink-0 border-t border-[#D4AF37]/35 bg-[#FAF7F0]/90 backdrop-blur-xl pb-safe shadow-2xl dark:border-[#D4AF37]/30 dark:bg-[#0A0906]/90"
+      className="relative z-45 w-full shrink-0 border-t border-[#D4AF37]/35 bg-[#FAF7F0]/90 backdrop-blur-xl pt-1.5 pb-[max(0.55rem,env(safe-area-inset-bottom,0px))] shadow-2xl dark:border-[#D4AF37]/30 dark:bg-[#0A0906]/90"
     >
-      <div className="mx-auto grid h-16 w-full max-w-3xl grid-cols-5 items-center px-1 sm:px-2">
+      <div className="mx-auto grid min-h-[58px] w-full max-w-3xl grid-cols-5 items-center px-1.5 sm:px-2">
         {NAV_ITEMS.map(({ id, label, Icon }) => {
           const isActive = activeTab === id;
           return (
@@ -36,7 +36,7 @@ export function BottomNav({
               type="button"
               onClick={() => onChange(id)}
               aria-current={isActive ? 'page' : undefined}
-              className={`relative flex min-h-[44px] flex-col items-center justify-center rounded-xl py-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-[#D4AF37] cursor-pointer ${
+              className={`relative flex min-h-[46px] flex-col items-center justify-center rounded-xl py-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-[#D4AF37] cursor-pointer ${
                 isActive
                   ? 'text-[#9A6F09] dark:text-[#F5D77A]'
                   : 'text-[#736954] hover:text-[#1A160D] dark:text-[#8F8673] dark:hover:text-[#FAF6EC]'

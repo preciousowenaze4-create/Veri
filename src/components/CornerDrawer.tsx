@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type { PlatformFilter, TabId } from '../types';
+import { formatCompactNaira } from '../utils/formatNaira';
 import { AppLogo } from './AppLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -128,8 +129,11 @@ export function CornerDrawer({
                   <span className="text-[11px] font-bold text-[#6E6552] dark:text-[#A89F8C]">
                     Wallet Balance
                   </span>
-                  <p className="font-mono text-xl font-black text-[#8A6208] dark:text-[#F5D77A]">
-                    ₦{walletBalance === 0 ? '00' : walletBalance.toLocaleString('en-US')}
+                  <p
+                    title={`₦${walletBalance === 0 ? '00' : walletBalance.toLocaleString('en-US')}`}
+                    className="font-mono text-xl font-black text-[#8A6208] dark:text-[#F5D77A]"
+                  >
+                    ₦{formatCompactNaira(walletBalance)}
                   </p>
                 </div>
                 <button

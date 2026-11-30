@@ -1,4 +1,5 @@
 import { ArrowRight, Menu, Plus, User as UserIcon } from 'lucide-react';
+import { formatCompactNaira } from '../utils/formatNaira';
 
 interface TopBarProps {
   isAuthenticated: boolean;
@@ -23,7 +24,8 @@ export function TopBar({
   onOpenProfile,
   onOpenAuth,
 }: TopBarProps) {
-  const displayBalance =
+  const displayBalance = formatCompactNaira(walletBalance);
+  const fullBalance =
     walletBalance === 0 ? '00' : walletBalance.toLocaleString('en-US');
   const initial = (userName || userEmail || 'V').trim().charAt(0).toUpperCase();
 
@@ -71,7 +73,8 @@ export function TopBar({
             <button
               type="button"
               onClick={onOpenDeposit}
-              aria-label={`Wallet balance: ${displayBalance} Naira. Tap to deposit`}
+              title={`₦${fullBalance}`}
+              aria-label={`Wallet balance: ${fullBalance} Naira. Tap to deposit`}
               className="group inline-flex min-h-[40px] items-center gap-2 rounded-full border border-[#D4AF37]/80 bg-[#D4AF37] p-1.5 pr-2 pl-1.5 text-[#0A0906] shadow-md shadow-[#D4AF37]/20 transition-all hover:bg-[#E5C150] hover:scale-[1.02] active:scale-95 shrink-0 cursor-pointer"
             >
               {/* Left coin icon with Naira currency symbol */}

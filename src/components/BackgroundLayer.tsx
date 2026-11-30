@@ -18,6 +18,7 @@ interface BackgroundLayerProps {
   personalBackground: CustomBackgroundState | null;
   personalAllowed?: boolean;
   preference: BackgroundSourcePreference;
+  isDark?: boolean;
   onResolvedBackgroundChange?: (resolved: ResolvedActiveBackground | null) => void;
   onGlobalSlotsBrokenChange?: (allBroken: boolean) => void;
   onMediaVisualReady?: () => void;
@@ -85,6 +86,7 @@ export function BackgroundLayer({
   personalBackground,
   personalAllowed = true,
   preference,
+  isDark = true,
   onResolvedBackgroundChange,
   onGlobalSlotsBrokenChange,
   onMediaVisualReady,
@@ -548,13 +550,32 @@ export function BackgroundLayer({
   }, []);
 
   useEffect(() => {
-    if (!targetBackground && globalConfig !== null) {
+    if (!targetBackground && (globalConfig !== null || isDark)) {
       notifyVisualReady();
     }
-  }, [targetBackground, globalConfig, notifyVisualReady]);
+  }, [targetBackground, globalConfig, isDark, notifyVisualReady]);
 
   if (layers.length === 0) {
-    return null;
+    if (!isDark) {
+      return null;
+    }
+    return (
+      <div
+        data-keep-solid="true"
+        aria-hidden="true"
+        className="vb-bg-layer"
+      >
+        <div className="absolute inset-0 bg-[#060503]" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_95%_60%_at_14%_10%,rgba(245,215,122,0.22),transparent_62%)]" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_85%_55%_at_86%_88%,rgba(212,175,55,0.20),transparent_60%)]" />
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_80%_28%,rgba(16,185,129,0.12),transparent_50%)]" />
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_24%_72%,rgba(255,224,116,0.10),transparent_52%)]" />
+        <div className="absolute inset-0 bg-[linear-gradient(128deg,rgba(255,224,116,0.09)_0%,transparent_28%,rgba(255,255,255,0.045)_48%,transparent_65%,rgba(212,175,55,0.1)_100%)]" />
+        <div className="absolute left-[18%] top-[22%] h-1.5 w-1.5 rounded-full bg-[#FFE074]/70 shadow-[0_0_14px_4px_rgba(255,224,116,0.45)] animate-pulse" />
+        <div className="absolute right-[20%] top-[46%] h-1 w-1 rounded-full bg-white/75 shadow-[0_0_12px_3px_rgba(255,255,255,0.35)] animate-pulse" />
+        <div className="absolute left-[62%] bottom-[24%] h-1.5 w-1.5 rounded-full bg-[#6EE7B7]/65 shadow-[0_0_14px_4px_rgba(110,231,183,0.35)] animate-pulse" />
+      </div>
+    );
   }
 
   return (

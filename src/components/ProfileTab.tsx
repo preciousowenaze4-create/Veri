@@ -63,6 +63,7 @@ import type {
   WallpaperSubscriptionState,
   WalletTransferRecord,
 } from '../types';
+import { formatCompactNaira } from '../utils/formatNaira';
 import { formatRelativeTime } from '../utils/clipboard';
 import {
   clearStoredCustomBackground,
@@ -737,8 +738,11 @@ export function ProfileTab({
             Profile
           </h1>
         </div>
-        <p className="font-mono text-xs font-semibold text-[#6E6552] truncate dark:text-[#A89F8C]">
-          {savedEmails.length} emails · ₦{walletBalance.toLocaleString()}
+        <p
+          title={`₦${walletBalance.toLocaleString()}`}
+          className="font-mono text-xs font-semibold text-[#6E6552] truncate dark:text-[#A89F8C]"
+        >
+          {savedEmails.length} emails · ₦{formatCompactNaira(walletBalance)}
         </p>
       </div>
 

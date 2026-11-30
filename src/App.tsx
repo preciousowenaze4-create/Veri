@@ -4431,10 +4431,11 @@ export default function App() {
   const isCustomBgActive = Boolean(
     resolvedActiveBg || personalHasVisibleMedia || ownerBroadcastHasMedia
   );
+  const isSparkleActive = Boolean(isCustomBgActive || isDark);
 
   useEffect(() => {
-    document.documentElement.dataset.customBg = isCustomBgActive ? 'true' : 'false';
-  }, [isCustomBgActive]);
+    document.documentElement.dataset.customBg = isSparkleActive ? 'true' : 'false';
+  }, [isSparkleActive]);
 
   useEffect(() => {
     const syncStandaloneClass = () => {
@@ -4516,22 +4517,23 @@ export default function App() {
 
   return (
     <>
-    {/* Full-Screen Zero-Blink Background Layer (Paid Personal Media or Owner 20-Min Relay) */}
+    {/* Full-Screen Zero-Blink Background Layer (Paid Personal Media, Owner 20-Min Relay, or HD Obsidian-Gold Backdrop) */}
     <BackgroundLayer
       globalConfig={globalBgConfig}
       serverTimeOffsetMs={globalBgServerOffsetMs}
       personalBackground={customBackground}
       personalAllowed={Boolean(isOwnerAdmin || isWallpaperPaidActive)}
       preference={bgSourcePreference}
+      isDark={isDark}
       onResolvedBackgroundChange={setResolvedActiveBg}
       onGlobalSlotsBrokenChange={setAllGlobalSlotsBroken}
       onMediaVisualReady={() => setMediaVisualReady(true)}
     />
 
     <div
-      data-custom-bg={isCustomBgActive}
+      data-custom-bg={isSparkleActive}
       className={`app-shell-viewport z-10 ${
-        isCustomBgActive
+        isSparkleActive
           ? 'bg-transparent text-[#FAF6EC]'
           : 'bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC]'
       }`}

@@ -535,6 +535,7 @@ export interface GlobalBackgroundSlot {
   name: string;
   sizeBytes?: number;
   uploadedAt: string;
+  mediaMissing?: boolean;
 }
 
 export interface NumbersLockConfig {

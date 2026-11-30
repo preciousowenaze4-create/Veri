@@ -19,14 +19,19 @@ interface BackgroundLayerProps {
   personalAllowed?: boolean;
   preference: BackgroundSourcePreference;
   onResolvedBackgroundChange?: (resolved: ResolvedActiveBackground | null) => void;
+  onGlobalSlotsBrokenChange?: (allBroken: boolean) => void;
 }
 
 interface RenderLayerItem {
   uid: string;
   mediaId: string;
+  slotId?: string;
+  rawUrl?: string;
+  remoteUrl?: string | null;
   src: string;
   type: 'video' | 'image';
   ready: boolean;
+  retryStep: number;
 }
 
 const GLOBAL_BG_CACHE_NAME = 'veribox-global-bg-v1';
@@ -34,7 +39,8 @@ const GLOBAL_BG_CACHE_NAME = 'veribox-global-bg-v1';
 export function getActiveGlobalSlotIndex(
   config: GlobalBackgroundConfig | null,
   serverTimeOffsetMs: number,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  brokenIds?: ReadonlySet<string>
 ): {
   populated: GlobalBackgroundSlot[];
   activeIndexInPopulated: number;
@@ -43,7 +49,8 @@ export function getActiveGlobalSlotIndex(
 } {
   const rawSlots: Array<GlobalBackgroundSlot | null> = config?.slots ? [...config.slots] : [];
   const populated: GlobalBackgroundSlot[] = rawSlots.filter(
-    (s): s is GlobalBackgroundSlot => Boolean(s && s.url)
+    (s): s is GlobalBackgroundSlot =>
+      Boolean(s && s.url && !s.mediaMissing && (!brokenIds || !brokenIds.has(s.id)))
   );
   if (!config?.enabled || populated.length === 0) {
     return {
@@ -78,20 +85,41 @@ export function BackgroundLayer({
   personalAllowed = true,
   preference,
   onResolvedBackgroundChange,
+  onGlobalSlotsBrokenChange,
 }: BackgroundLayerProps) {
   const [cachedBlobUrls, setCachedBlobUrls] = useState<Record<string, string>>({});
   const cachedBlobUrlsRef = useRef<Record<string, string>>({});
   cachedBlobUrlsRef.current = cachedBlobUrls;
 
+  const [brokenSlotIds, setBrokenSlotIds] = useState<Set<string>>(() => new Set());
   const inFlightPreloadsRef = useRef<Set<string>>(new Set());
   const [relayTick, setRelayTick] = useState<number>(() => Date.now());
 
-  const populatedGlobalSlots = useMemo<GlobalBackgroundSlot[]>(() => {
+  const slotSignature = useMemo(
+    () =>
+      (globalConfig?.slots || [])
+        .map((s) => (s ? `${s.slot}:${s.id}:${s.mediaMissing ? '1' : '0'}` : `${''}`))
+        .join('|'),
+    [globalConfig?.slots]
+  );
+
+  // Clear stale error tracking whenever the owner updates/re-uploads slots or toggles config
+  useEffect(() => {
+    setBrokenSlotIds(new Set());
+  }, [globalConfig?.updatedAt, slotSignature]);
+
+  const rawPopulatedSlots = useMemo<GlobalBackgroundSlot[]>(() => {
     const rawSlots: Array<GlobalBackgroundSlot | null> = globalConfig?.slots
       ? [...globalConfig.slots]
       : [];
-    return rawSlots.filter((s): s is GlobalBackgroundSlot => Boolean(s && s.url));
-  }, [globalConfig]);
+    return rawSlots.filter(
+      (s): s is GlobalBackgroundSlot => Boolean(s && s.url && !s.mediaMissing)
+    );
+  }, [globalConfig?.slots]);
+
+  const healthyGlobalSlots = useMemo<GlobalBackgroundSlot[]>(() => {
+    return rawPopulatedSlots.filter((s) => !brokenSlotIds.has(s.id));
+  }, [rawPopulatedSlots, brokenSlotIds]);
 
   const personalReadyToShow = Boolean(
     personalAllowed && personalBackground && preference !== 'owner'
@@ -99,9 +127,27 @@ export function BackgroundLayer({
 
   const ownerBroadcastActive = Boolean(
     globalConfig?.enabled &&
-      populatedGlobalSlots.length > 0 &&
+      healthyGlobalSlots.length > 0 &&
       !personalReadyToShow
   );
+
+  useEffect(() => {
+    if (!onGlobalSlotsBrokenChange) return;
+    const rawAnySlots = (globalConfig?.slots || []).some(Boolean);
+    const allUnusable = Boolean(
+      globalConfig?.enabled && rawAnySlots && healthyGlobalSlots.length === 0
+    );
+    onGlobalSlotsBrokenChange(allUnusable);
+  }, [globalConfig, healthyGlobalSlots.length, onGlobalSlotsBrokenChange]);
+
+  const markSlotBroken = useCallback((slotId: string) => {
+    setBrokenSlotIds((prev) => {
+      if (prev.has(slotId)) return prev;
+      const next = new Set(prev);
+      next.add(slotId);
+      return next;
+    });
+  }, []);
 
   // Synchronized 20-minute timer tick + resume recalculation + 10s backup tick for mobile sleep
   useEffect(() => {
@@ -110,7 +156,8 @@ export function BackgroundLayer({
     const { nextSwitchMs } = getActiveGlobalSlotIndex(
       globalConfig,
       serverTimeOffsetMs,
-      Date.now()
+      Date.now(),
+      brokenSlotIds
     );
 
     let timerId: number | null = null;
@@ -121,7 +168,7 @@ export function BackgroundLayer({
     }
 
     let backupIntervalId: number | null = null;
-    if (populatedGlobalSlots.length > 1) {
+    if (healthyGlobalSlots.length > 1) {
       backupIntervalId = window.setInterval(() => {
         setRelayTick(Date.now());
       }, 10_000);
@@ -143,13 +190,21 @@ export function BackgroundLayer({
       window.removeEventListener('pageshow', handleResume);
       document.removeEventListener('visibilitychange', handleResume);
     };
-  }, [ownerBroadcastActive, globalConfig, populatedGlobalSlots.length, serverTimeOffsetMs, relayTick]);
+  }, [
+    ownerBroadcastActive,
+    globalConfig,
+    healthyGlobalSlots.length,
+    brokenSlotIds,
+    serverTimeOffsetMs,
+    relayTick,
+  ]);
 
   // Background pre-warmer: silently caches all active owner slots into Cache API & Blob URLs
   // so 20-minute switches never blink or lag even on slow mobile connections.
   useEffect(() => {
     let cancelled = false;
-    const activeIds = new Set(populatedGlobalSlots.map((s) => s.id));
+    const activeIds = new Set(rawPopulatedSlots.map((s) => s.id));
+    const activeUrlSet = new Set(rawPopulatedSlots.map((s) => s.url));
 
     // Prune removed slot blob URLs cleanly
     setCachedBlobUrls((prev) => {
@@ -172,7 +227,25 @@ export function BackgroundLayer({
       return changed ? next : prev;
     });
 
-    if (populatedGlobalSlots.length === 0) return;
+    if ('caches' in window) {
+      void window.caches
+        .open(GLOBAL_BG_CACHE_NAME)
+        .then(async (cache) => {
+          const keys = await cache.keys();
+          await Promise.all(
+            keys.map((req) => {
+              const pathname = new URL(req.url, window.location.origin).pathname;
+              if (!activeUrlSet.has(pathname)) {
+                return cache.delete(req);
+              }
+              return Promise.resolve(false);
+            })
+          );
+        })
+        .catch(() => {});
+    }
+
+    if (healthyGlobalSlots.length === 0) return;
 
     const warmSlot = async (slot: GlobalBackgroundSlot) => {
       if (cachedBlobUrlsRef.current[slot.id] || inFlightPreloadsRef.current.has(slot.id)) {
@@ -180,12 +253,6 @@ export function BackgroundLayer({
       }
       inFlightPreloadsRef.current.add(slot.id);
       try {
-        if (slot.type === 'image') {
-          const preImg = new Image();
-          preImg.decoding = 'async';
-          preImg.src = slot.url;
-        }
-
         let blob: Blob | null = null;
         if ('caches' in window) {
           const cache = await window.caches.open(GLOBAL_BG_CACHE_NAME);
@@ -193,21 +260,32 @@ export function BackgroundLayer({
           if (cachedRes && cachedRes.ok) {
             blob = await cachedRes.blob();
           } else {
-            const netRes = await fetch(slot.url, { cache: 'force-cache' });
+            const netRes = await fetch(slot.url, { cache: 'default' });
             if (netRes.ok) {
               await cache.put(slot.url, netRes.clone()).catch(() => {});
               blob = await netRes.blob();
+            } else if (netRes.status === 404 && !slot.remoteUrl) {
+              if (!cancelled) markSlotBroken(slot.id);
+              return;
             }
           }
         } else {
-          const netRes = await fetch(slot.url, { cache: 'force-cache' });
+          const netRes = await fetch(slot.url, { cache: 'default' });
           if (netRes.ok) {
             blob = await netRes.blob();
+          } else if (netRes.status === 404 && !slot.remoteUrl) {
+            if (!cancelled) markSlotBroken(slot.id);
+            return;
           }
         }
 
         if (!cancelled && blob && blob.size > 0) {
-          const objectUrl = URL.createObjectURL(blob);
+          // Normalize video/quicktime blobs to video/mp4 for broad Chromium/Android decoding compatibility
+          const normalizedBlob =
+            slot.type === 'video' && blob.type === 'video/quicktime'
+              ? new Blob([blob], { type: 'video/mp4' })
+              : blob;
+          const objectUrl = URL.createObjectURL(normalizedBlob);
           setCachedBlobUrls((prev) => {
             if (prev[slot.id]) {
               try {
@@ -227,9 +305,13 @@ export function BackgroundLayer({
       }
     };
 
-    // Prioritize active slot first (so cache hits right away), then warm remaining slots in parallel
-    const { activeSlot } = getActiveGlobalSlotIndex(globalConfig, serverTimeOffsetMs, Date.now());
-    const ordered = [...populatedGlobalSlots].sort((a, b) => {
+    const { activeSlot } = getActiveGlobalSlotIndex(
+      globalConfig,
+      serverTimeOffsetMs,
+      Date.now(),
+      brokenSlotIds
+    );
+    const ordered = [...healthyGlobalSlots].sort((a, b) => {
       if (a.id === activeSlot?.id) return -1;
       if (b.id === activeSlot?.id) return 1;
       return a.slot - b.slot;
@@ -248,7 +330,7 @@ export function BackgroundLayer({
     return () => {
       cancelled = true;
     };
-  }, [populatedGlobalSlots, globalConfig, serverTimeOffsetMs]);
+  }, [rawPopulatedSlots, healthyGlobalSlots, globalConfig, serverTimeOffsetMs, brokenSlotIds, markSlotBroken]);
 
   // Revoke any remaining cached blob URLs on full unmount
   useEffect(() => {
@@ -263,7 +345,9 @@ export function BackgroundLayer({
     };
   }, []);
 
-  const targetBackground = useMemo<ResolvedActiveBackground | null>(() => {
+  const targetBackground = useMemo<
+    (ResolvedActiveBackground & { slotId?: string; rawUrl?: string; remoteUrl?: string | null }) | null
+  >(() => {
     if (personalReadyToShow && personalBackground) {
       return {
         id: `personal:${personalBackground.url}`,
@@ -277,11 +361,15 @@ export function BackgroundLayer({
       const { activeSlot } = getActiveGlobalSlotIndex(
         globalConfig,
         serverTimeOffsetMs,
-        relayTick
+        relayTick,
+        brokenSlotIds
       );
       if (activeSlot) {
         return {
           id: `owner:${activeSlot.id}`,
+          slotId: activeSlot.id,
+          rawUrl: activeSlot.url,
+          remoteUrl: activeSlot.remoteUrl || null,
           src: cachedBlobUrlsRef.current[activeSlot.id] || activeSlot.url,
           type: activeSlot.type,
           source: 'owner',
@@ -298,10 +386,22 @@ export function BackgroundLayer({
     globalConfig,
     serverTimeOffsetMs,
     relayTick,
+    brokenSlotIds,
   ]);
 
   useEffect(() => {
-    onResolvedBackgroundChange?.(targetBackground);
+    if (!onResolvedBackgroundChange) return;
+    if (!targetBackground) {
+      onResolvedBackgroundChange(null);
+      return;
+    }
+    onResolvedBackgroundChange({
+      id: targetBackground.id,
+      src: targetBackground.src,
+      type: targetBackground.type,
+      source: targetBackground.source,
+      slotIndex: targetBackground.slotIndex,
+    });
   }, [targetBackground, onResolvedBackgroundChange]);
 
   // Dual-layer seamless crossfade queue — never blanks out or blinks while loading next slot
@@ -321,14 +421,17 @@ export function BackgroundLayer({
       }
 
       const nextUid = `${targetBackground.id}_${Date.now().toString(36)}`;
-      // Keep max 2 layers (current visible + incoming preparing) so transitions never flicker
       const preservedCurrent = latest ? [{ ...latest, ready: true }] : [];
       const incoming: RenderLayerItem = {
         uid: nextUid,
         mediaId: targetBackground.id,
+        slotId: targetBackground.slotId,
+        rawUrl: targetBackground.rawUrl,
+        remoteUrl: targetBackground.remoteUrl,
         src: targetBackground.src,
         type: targetBackground.type,
         ready: preservedCurrent.length === 0,
+        retryStep: 0,
       };
       return [...preservedCurrent, incoming];
     });
@@ -340,6 +443,46 @@ export function BackgroundLayer({
     );
   }, []);
 
+  const handleLayerMediaError = useCallback(
+    (layer: RenderLayerItem) => {
+      if (!layer.slotId || !layer.rawUrl) {
+        return;
+      }
+
+      // Build ordered fallback URLs for resilient cross-device playback:
+      // 1) rawUrl (if blob failed), 2) rawUrl?compat=mp4 (for .mov on Chrome/Android), 3) remoteUrl
+      const candidates: string[] = [];
+      if (layer.src.startsWith('blob:')) {
+        candidates.push(layer.rawUrl);
+      }
+      if (layer.type === 'video') {
+        const compatUrl = `${layer.rawUrl}?compat=mp4`;
+        if (layer.src !== compatUrl) {
+          candidates.push(compatUrl);
+        }
+      }
+      if (layer.remoteUrl && layer.src !== layer.remoteUrl) {
+        candidates.push(layer.remoteUrl);
+      }
+
+      const nextCandidate = candidates[layer.retryStep];
+      if (nextCandidate && nextCandidate !== layer.src) {
+        setLayers((prev) =>
+          prev.map((item) =>
+            item.uid === layer.uid
+              ? { ...item, src: nextCandidate, retryStep: item.retryStep + 1 }
+              : item
+          )
+        );
+        return;
+      }
+
+      // Exhausted fallbacks for this slot -> mark broken cleanly so we skip to another healthy slot or theme
+      markSlotBroken(layer.slotId);
+    },
+    [markSlotBroken]
+  );
+
   // Fallback safeguard if a video takes too long to emit onPlaying so UI never gets stuck
   useEffect(() => {
     if (layers.length < 2) return;
@@ -348,7 +491,7 @@ export function BackgroundLayer({
 
     const fallbackId = window.setTimeout(() => {
       markLayerReady(incoming.uid);
-    }, 3500);
+    }, 2800);
 
     return () => window.clearTimeout(fallbackId);
   }, [layers, markLayerReady]);
@@ -416,6 +559,7 @@ export function BackgroundLayer({
           >
             {layer.type === 'video' ? (
               <video
+                key={layer.src}
                 ref={(el) => {
                   if (el) {
                     el.muted = true;
@@ -441,7 +585,11 @@ export function BackgroundLayer({
                 tabIndex={-1}
                 aria-hidden="true"
                 preload="auto"
+                onLoadedData={() => {
+                  markLayerReady(layer.uid);
+                }}
                 onCanPlay={() => {
+                  markLayerReady(layer.uid);
                   const el = videoElsRef.current[layer.uid];
                   if (el) {
                     el.muted = true;
@@ -453,15 +601,22 @@ export function BackgroundLayer({
                 onPlaying={() => {
                   markLayerReady(layer.uid);
                 }}
+                onError={() => {
+                  handleLayerMediaError(layer);
+                }}
                 className="h-full w-full object-cover pointer-events-none select-none"
               />
             ) : (
               <img
+                key={layer.src}
                 src={layer.src}
                 alt="Background"
                 decoding="async"
                 onLoad={() => {
                   markLayerReady(layer.uid);
+                }}
+                onError={() => {
+                  handleLayerMediaError(layer);
                 }}
                 className="h-full w-full object-cover"
               />

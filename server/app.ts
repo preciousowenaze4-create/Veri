@@ -3141,6 +3141,7 @@ export function createApiApp() {
     name: string;
     sizeBytes?: number;
     uploadedAt: string;
+    mediaMissing?: boolean;
   }
 
   interface ServerGlobalBackgroundConfig {
@@ -3156,6 +3157,8 @@ export function createApiApp() {
   }
 
   const GLOBAL_MEDIA_BUCKET = 'veribox-global-media';
+  const GLOBAL_MEDIA_DB_CHUNK_BYTES = 900_000;
+  const GLOBAL_MEDIA_DB_MAX_BYTES = 35 * 1024 * 1024;
   const globalBgEmitter = new EventEmitter();
   globalBgEmitter.setMaxListeners(1000);
 
@@ -3181,6 +3184,50 @@ export function createApiApp() {
     }
   }
 
+  function getAllMediaCandidateDirs(): string[] {
+    const dirs = [
+      getMediaStorageDir(),
+      path.resolve(process.cwd(), 'public', 'backgrounds'),
+      path.resolve(process.cwd(), '.veribox-media'),
+      '/tmp/veribox-media',
+    ];
+    return Array.from(new Set(dirs));
+  }
+
+  function findLocalGlobalBgFile(slotEntry: ServerGlobalBackgroundSlot | null | undefined): string | null {
+    if (!slotEntry?.localFileName) return null;
+    const baseName = path.basename(slotEntry.localFileName);
+    for (const dir of getAllMediaCandidateDirs()) {
+      try {
+        const candidate = path.join(dir, baseName);
+        if (fs.existsSync(candidate) && fs.statSync(candidate).size > 0) {
+          return candidate;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  }
+
+  function writeGlobalBgFileToDisk(localFileName: string, buf: Buffer): string | null {
+    const baseName = path.basename(localFileName);
+    let primaryWritten: string | null = null;
+    for (const dir of getAllMediaCandidateDirs()) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const target = path.join(dir, baseName);
+        fs.writeFileSync(target, buf);
+        if (!primaryWritten) {
+          primaryWritten = target;
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+    return primaryWritten;
+  }
+
   function sanitizeGlobalBgSlot(
     slot: ServerGlobalBackgroundSlot | null | undefined
   ): Omit<ServerGlobalBackgroundSlot, 'storagePath' | 'localFileName'> | null {
@@ -3195,6 +3242,7 @@ export function createApiApp() {
       name: slot.name || `Slot ${slot.slot + 1}`,
       sizeBytes: slot.sizeBytes,
       uploadedAt: slot.uploadedAt,
+      mediaMissing: slot.mediaMissing ? true : undefined,
     };
   }
 
@@ -3385,6 +3433,236 @@ export function createApiApp() {
     }
 
     globalBgEmitter.emit('update', getPublicGlobalBgConfig());
+  }
+
+  async function ensureGlobalMediaBucket(sb: SupabaseClient): Promise<boolean> {
+    try {
+      const { data: buckets, error: listErr } = await sb.storage.listBuckets();
+      if (!listErr && Array.isArray(buckets) && buckets.some((b) => b.name === GLOBAL_MEDIA_BUCKET)) {
+        return true;
+      }
+      const { error: create50Err } = await sb.storage.createBucket(GLOBAL_MEDIA_BUCKET, {
+        public: true,
+        fileSizeLimit: 50 * 1024 * 1024,
+      });
+      if (!create50Err || /already exists/i.test(create50Err.message || '')) {
+        return true;
+      }
+      const { error: createBasicErr } = await sb.storage.createBucket(GLOBAL_MEDIA_BUCKET, {
+        public: true,
+      });
+      if (!createBasicErr || /already exists/i.test(createBasicErr.message || '')) {
+        return true;
+      }
+      console.warn('[GlobalBG] Supabase bucket creation error:', createBasicErr.message || create50Err.message);
+      return false;
+    } catch (err) {
+      console.warn('[GlobalBG] ensureGlobalMediaBucket failed:', err instanceof Error ? err.message : err);
+      return false;
+    }
+  }
+
+  async function deleteGlobalBgSlotBinaryFromDb(sb: SupabaseClient | null, slotNum: number): Promise<void> {
+    if (!sb) return;
+    try {
+      await sb.from('user_moderation').delete().like('user_id', `global_bg:media:${slotNum}:%`);
+    } catch {
+      // non-blocking
+    }
+  }
+
+  async function persistGlobalBgSlotBinaryToDb(
+    sb: SupabaseClient | null,
+    slotNum: number,
+    mediaId: string,
+    mimeType: string,
+    buf: Buffer,
+    updatedBy?: string | null
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (!sb) return { ok: false, error: 'Supabase unavailable' };
+    if (buf.length > GLOBAL_MEDIA_DB_MAX_BYTES) {
+      return { ok: false, error: 'File exceeds DB chunk backup threshold' };
+    }
+    try {
+      await deleteGlobalBgSlotBinaryFromDb(sb, slotNum);
+      const totalChunks = Math.max(1, Math.ceil(buf.length / GLOBAL_MEDIA_DB_CHUNK_BYTES));
+      const nowIso = new Date().toISOString();
+      const actor = updatedBy || OWNER_ADMIN_EMAIL;
+
+      for (let idx = 0; idx < totalChunks; idx += 1) {
+        const start = idx * GLOBAL_MEDIA_DB_CHUNK_BYTES;
+        const end = Math.min(buf.length, start + GLOBAL_MEDIA_DB_CHUNK_BYTES);
+        const chunkB64 = buf.subarray(start, end).toString('base64');
+        const { error: chunkErr } = await sb.from('user_moderation').upsert(
+          {
+            user_id: `global_bg:media:${slotNum}:p:${idx}`,
+            email: null,
+            status: 'meta',
+            reason: chunkB64,
+            updated_by: actor,
+            updated_at: nowIso,
+          },
+          { onConflict: 'user_id' }
+        );
+        if (chunkErr) {
+          console.warn(`[GlobalBG] DB chunk ${idx} upsert error:`, chunkErr.message);
+          return { ok: false, error: chunkErr.message };
+        }
+      }
+
+      const { error: metaErr } = await sb.from('user_moderation').upsert(
+        {
+          user_id: `global_bg:media:${slotNum}:meta`,
+          email: null,
+          status: 'meta',
+          reason: JSON.stringify({
+            mediaId,
+            mimeType,
+            sizeBytes: buf.length,
+            chunkCount: totalChunks,
+            uploadedAt: nowIso,
+          }),
+          updated_by: actor,
+          updated_at: nowIso,
+        },
+        { onConflict: 'user_id' }
+      );
+      if (metaErr) {
+        console.warn('[GlobalBG] DB media meta upsert error:', metaErr.message);
+        return { ok: false, error: metaErr.message };
+      }
+
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'DB media backup error';
+      console.warn('[GlobalBG] persistGlobalBgSlotBinaryToDb exception:', msg);
+      return { ok: false, error: msg };
+    }
+  }
+
+  async function restoreGlobalBgSlotBinaryFromDb(
+    sb: SupabaseClient | null,
+    slotNum: number,
+    expectedMediaId: string,
+    localFileName?: string | null
+  ): Promise<Buffer | null> {
+    if (!sb) return null;
+    try {
+      const { data: metaRow, error: metaErr } = await sb
+        .from('user_moderation')
+        .select('reason')
+        .eq('user_id', `global_bg:media:${slotNum}:meta`)
+        .maybeSingle();
+      if (metaErr || !metaRow?.reason) return null;
+
+      const meta = JSON.parse(String(metaRow.reason)) as {
+        mediaId?: string;
+        chunkCount?: number;
+        sizeBytes?: number;
+      };
+      if (meta.mediaId !== expectedMediaId || !meta.chunkCount || meta.chunkCount < 1) {
+        return null;
+      }
+
+      const partKeys: string[] = [];
+      for (let i = 0; i < meta.chunkCount; i += 1) {
+        partKeys.push(`global_bg:media:${slotNum}:p:${i}`);
+      }
+
+      const chunksByKey = new Map<string, string>();
+      for (let offset = 0; offset < partKeys.length; offset += 6) {
+        const batchKeys = partKeys.slice(offset, offset + 6);
+        const { data: partRows, error: partErr } = await sb
+          .from('user_moderation')
+          .select('user_id, reason')
+          .in('user_id', batchKeys);
+        if (partErr || !Array.isArray(partRows)) return null;
+        for (const r of partRows) {
+          if (r.user_id && r.reason) {
+            chunksByKey.set(String(r.user_id), String(r.reason));
+          }
+        }
+      }
+
+      const buffers: Buffer[] = [];
+      for (const k of partKeys) {
+        const b64 = chunksByKey.get(k);
+        if (!b64) return null;
+        buffers.push(Buffer.from(b64, 'base64'));
+      }
+      const fullBuf = Buffer.concat(buffers);
+      if (fullBuf.length === 0) return null;
+
+      if (localFileName) {
+        writeGlobalBgFileToDisk(localFileName, fullBuf);
+      }
+      return fullBuf;
+    } catch {
+      return null;
+    }
+  }
+
+  let syncGlobalMediaPromise: Promise<void> | null = null;
+  async function syncAllGlobalMediaFilesFromCloud(sbClient?: SupabaseClient | null): Promise<void> {
+    if (syncGlobalMediaPromise) return syncGlobalMediaPromise;
+    syncGlobalMediaPromise = (async () => {
+      const sb = sbClient ?? getSupabaseServerClient();
+      let statusChanged = false;
+      for (let i = 0; i < 3; i += 1) {
+        const slot = globalBackgroundConfig.slots[i];
+        if (!slot) continue;
+        const existingLocal = findLocalGlobalBgFile(slot);
+        if (existingLocal) {
+          if (slot.mediaMissing) {
+            slot.mediaMissing = false;
+            statusChanged = true;
+          }
+          continue;
+        }
+        let recovered = false;
+        if (sb) {
+          const fromDb = await restoreGlobalBgSlotBinaryFromDb(
+            sb,
+            i,
+            slot.id,
+            slot.localFileName || `${slot.id}.bin`
+          );
+          if (fromDb && fromDb.length > 0) {
+            recovered = true;
+          } else if (slot.storagePath) {
+            try {
+              const { data: blobData, error: dlErr } = await sb.storage
+                .from(GLOBAL_MEDIA_BUCKET)
+                .download(slot.storagePath);
+              if (!dlErr && blobData) {
+                const ab = await blobData.arrayBuffer();
+                const buf = Buffer.from(ab);
+                if (buf.length > 0) {
+                  if (slot.localFileName) {
+                    writeGlobalBgFileToDisk(slot.localFileName, buf);
+                  }
+                  recovered = true;
+                }
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+        const hasAnySource = recovered || Boolean(slot.remoteUrl);
+        const nextMissing = !hasAnySource;
+        if (Boolean(slot.mediaMissing) !== nextMissing) {
+          slot.mediaMissing = nextMissing;
+          statusChanged = true;
+        }
+      }
+      if (statusChanged) {
+        globalBgEmitter.emit('update', getPublicGlobalBgConfig());
+      }
+    })().finally(() => {
+      syncGlobalMediaPromise = null;
+    });
+    return syncGlobalMediaPromise;
   }
 
   async function persistNumbersLockConfig(
@@ -4266,7 +4544,8 @@ export function createApiApp() {
     try {
       const { data, error } = await sb
         .from('user_moderation')
-        .select('user_id, email, status, reason, updated_by, updated_at');
+        .select('user_id, email, status, reason, updated_by, updated_at')
+        .not('user_id', 'like', 'global_bg:media:%');
       if (error || !Array.isArray(data)) return;
       for (const row of data) {
         const r = row as {
@@ -4278,6 +4557,7 @@ export function createApiApp() {
           updated_at?: string | null;
         };
         const uid = String(r.user_id || '').trim();
+        if (uid.startsWith('global_bg:media:')) continue;
         const email = String(r.email || '').trim().toLowerCase();
         const status = String(r.status || 'active').toLowerCase() as ModerationStatusValue;
         const reason = r.reason ? String(r.reason) : null;
@@ -4391,6 +4671,7 @@ export function createApiApp() {
                     : new Date().toISOString(),
                 slots,
               };
+              void syncAllGlobalMediaFilesFromCloud(sb);
             }
           } catch {
             // ignore
@@ -10061,6 +10342,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   // Public: Read Owner's Global 3-Slot Background Broadcast Config
   app.get('/api/background/global', async (_req, res) => {
     await hydrateModerationFromDb(false);
+    await syncAllGlobalMediaFilesFromCloud();
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json(getPublicGlobalBgConfig());
   });
@@ -10068,6 +10350,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   // Public Real-Time SSE Stream: Instant updates to every connected user when owner edits/toggles 3 videos
   app.get('/api/background/stream', async (req, res) => {
     await hydrateModerationFromDb(false);
+    await syncAllGlobalMediaFilesFromCloud();
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Connection', 'keep-alive');
@@ -10418,36 +10701,49 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     const slotNum = Number(req.params.slot);
     const mediaId = String(req.params.mediaId || '').trim();
     if (![0, 1, 2].includes(slotNum) || !mediaId) {
+      res.setHeader('Cache-Control', 'no-store');
       res.status(404).end();
       return;
     }
 
     const slotEntry = globalBackgroundConfig.slots[slotNum];
     if (!slotEntry || slotEntry.id !== mediaId) {
+      res.setHeader('Cache-Control', 'no-store');
       res.status(404).end();
       return;
     }
 
-    const mimeType = slotEntry.mimeType || (slotEntry.type === 'image' ? 'image/png' : 'video/mp4');
-    const baseName = slotEntry.localFileName ? path.basename(slotEntry.localFileName) : null;
-    const candidateDirs = [
-      getMediaStorageDir(),
-      path.resolve(process.cwd(), 'public', 'backgrounds'),
-      path.resolve(process.cwd(), '.veribox-media'),
-    ];
-    let localPath: string | null = null;
-    if (baseName) {
-      for (const dir of candidateDirs) {
-        const candidate = path.join(dir, baseName);
-        if (fs.existsSync(candidate)) {
-          localPath = candidate;
-          break;
+    const rawMimeType = slotEntry.mimeType || (slotEntry.type === 'image' ? 'image/png' : 'video/mp4');
+    const mimeType =
+      req.query.compat === 'mp4' && slotEntry.type === 'video' ? 'video/mp4' : rawMimeType;
+
+    const sendBufferWithRange = (buf: Buffer) => {
+      const totalSize = buf.length;
+      res.setHeader('Content-Type', mimeType);
+      res.setHeader('Accept-Ranges', 'bytes');
+      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+
+      const rangeHeader = req.headers.range;
+      if (rangeHeader && /^bytes=/i.test(rangeHeader)) {
+        const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+        if (match) {
+          const start = match[1] ? parseInt(match[1], 10) : 0;
+          const end = match[2] ? Math.min(totalSize - 1, parseInt(match[2], 10)) : totalSize - 1;
+          if (start >= 0 && start <= end && end < totalSize) {
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+            res.setHeader('Content-Length', String(end - start + 1));
+            res.end(buf.subarray(start, end + 1));
+            return;
+          }
         }
       }
-    }
+      res.setHeader('Content-Length', String(totalSize));
+      res.end(buf);
+    };
 
-    if (localPath && fs.existsSync(localPath)) {
-      const stat = fs.statSync(localPath);
+    const sendFileWithRange = (filePath: string) => {
+      const stat = fs.statSync(filePath);
       const totalSize = stat.size;
       res.setHeader('Content-Type', mimeType);
       res.setHeader('Accept-Ranges', 'bytes');
@@ -10463,38 +10759,71 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
             res.status(206);
             res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
             res.setHeader('Content-Length', String(end - start + 1));
-            fs.createReadStream(localPath, { start, end }).pipe(res);
+            fs.createReadStream(filePath, { start, end }).pipe(res);
             return;
           }
         }
       }
 
       res.setHeader('Content-Length', String(totalSize));
-      fs.createReadStream(localPath).pipe(res);
+      fs.createReadStream(filePath).pipe(res);
+    };
+
+    const localPath = findLocalGlobalBgFile(slotEntry);
+    if (localPath) {
+      if (slotEntry.mediaMissing) {
+        slotEntry.mediaMissing = false;
+      }
+      sendFileWithRange(localPath);
       return;
     }
 
-    // Fallback: proxy/redirect from Supabase Storage if serverless container restarted
+    // Self-heal from Postgres chunked DB backup if local ephemeral disk reset
+    const sb = getSupabaseServerClient();
+    if (sb) {
+      const restoredBuf = await restoreGlobalBgSlotBinaryFromDb(
+        sb,
+        slotNum,
+        slotEntry.id,
+        slotEntry.localFileName || `${slotEntry.id}.bin`
+      );
+      if (restoredBuf && restoredBuf.length > 0) {
+        slotEntry.mediaMissing = false;
+        sendBufferWithRange(restoredBuf);
+        return;
+      }
+
+      // Self-heal from Supabase Storage bucket if DB backup wasn't used (e.g. >35MB file)
+      if (slotEntry.storagePath) {
+        try {
+          const { data: blobData, error: dlErr } = await sb.storage
+            .from(GLOBAL_MEDIA_BUCKET)
+            .download(slotEntry.storagePath);
+          if (!dlErr && blobData) {
+            const buf = Buffer.from(await blobData.arrayBuffer());
+            if (buf.length > 0) {
+              if (slotEntry.localFileName) {
+                writeGlobalBgFileToDisk(slotEntry.localFileName, buf);
+              }
+              slotEntry.mediaMissing = false;
+              sendBufferWithRange(buf);
+              return;
+            }
+          }
+        } catch {
+          // fallback below
+        }
+      }
+    }
+
+    // Fallback: redirect to remote public URL if present
     if (slotEntry.remoteUrl) {
       res.redirect(302, slotEntry.remoteUrl);
       return;
     }
 
-    if (slotEntry.storagePath) {
-      try {
-        const sb = getSupabaseServerClient();
-        if (sb) {
-          const { data: pubData } = sb.storage.from(GLOBAL_MEDIA_BUCKET).getPublicUrl(slotEntry.storagePath);
-          if (pubData?.publicUrl) {
-            res.redirect(302, pubData.publicUrl);
-            return;
-          }
-        }
-      } catch {
-        // non-blocking
-      }
-    }
-
+    slotEntry.mediaMissing = true;
+    res.setHeader('Cache-Control', 'no-store');
     res.status(404).end();
   });
 
@@ -10538,21 +10867,29 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       decodedName = rawNameHeader.slice(0, 120) || `slot-${slotNum + 1}`;
     }
 
-    const extFromMime = rawMime.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || (isVideo ? 'mp4' : 'png');
+    const extMap: Record<string, string> = {
+      quicktime: 'mov',
+      jpeg: 'jpg',
+      'svg+xml': 'svg',
+      'x-matroska': 'mkv',
+    };
+    const rawSubType = rawMime.split('/')[1] || '';
+    const cleanedSub = rawSubType.replace(/[^a-z0-9+]/gi, '').toLowerCase();
+    const extFromMime =
+      extMap[rawSubType.toLowerCase()] ||
+      (cleanedSub && cleanedSub !== 'octetstream' ? cleanedSub.replace(/\+/g, '') : '') ||
+      (isVideo ? 'mp4' : 'png');
+    const normalizedMime =
+      rawMime === 'application/octet-stream' ? (isVideo ? 'video/mp4' : 'image/png') : rawMime;
+
     const mediaId = `bg${slotNum}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const localFileName = `${mediaId}.${extFromMime}`;
-    const mediaDir = getMediaStorageDir();
-    const localPath = path.join(mediaDir, localFileName);
 
-    // Clean up old file in this slot if present across both locations
+    // Clean up old file in this slot if present across all local directories
     const prevSlot = globalBackgroundConfig.slots[slotNum];
     if (prevSlot?.localFileName) {
       const prevName = path.basename(prevSlot.localFileName);
-      for (const dir of [
-        mediaDir,
-        path.resolve(process.cwd(), 'public', 'backgrounds'),
-        path.resolve(process.cwd(), '.veribox-media'),
-      ]) {
+      for (const dir of getAllMediaCandidateDirs()) {
         try {
           const prevLocal = path.join(dir, prevName);
           if (fs.existsSync(prevLocal)) fs.unlinkSync(prevLocal);
@@ -10562,71 +10899,61 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       }
     }
 
-    try {
-      fs.writeFileSync(localPath, bodyBuf);
-      const secondaryDir = mediaDir.includes('public/backgrounds')
-        ? path.resolve(process.cwd(), '.veribox-media')
-        : path.resolve(process.cwd(), 'public', 'backgrounds');
-      if (!fs.existsSync(secondaryDir)) {
-        try {
-          fs.mkdirSync(secondaryDir, { recursive: true });
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        fs.writeFileSync(path.join(secondaryDir, localFileName), bodyBuf);
-      } catch {
-        // non-blocking
-      }
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to store uploaded media file',
-      });
+    const writtenPath = writeGlobalBgFileToDisk(localFileName, bodyBuf);
+    if (!writtenPath) {
+      res.status(500).json({ error: 'Failed to write uploaded media file on server disk.' });
       return;
     }
 
-    // Best-effort Supabase Storage upload so media also persists across serverless cold starts
+    // 1) Supabase Storage upload (persists indefinitely across restarts/deploys)
     let remoteUrl: string | null = null;
     let storagePath: string | null = null;
     if (sb) {
       try {
-        const { data: buckets } = await sb.storage.listBuckets();
-        const exists = Array.isArray(buckets) && buckets.some((b) => b.name === GLOBAL_MEDIA_BUCKET);
-        if (!exists) {
-          await sb.storage.createBucket(GLOBAL_MEDIA_BUCKET, {
-            public: true,
-            fileSizeLimit: 100 * 1024 * 1024,
-          });
-        }
-        storagePath = `slots/${localFileName}`;
-        let uploadRes = await sb.storage
-          .from(GLOBAL_MEDIA_BUCKET)
-          .upload(storagePath, bodyBuf, {
-            contentType: rawMime,
-            upsert: true,
-          });
-        if (uploadRes.error) {
-          uploadRes = await sb.storage
+        const bucketOk = await ensureGlobalMediaBucket(sb);
+        if (bucketOk) {
+          storagePath = `slots/${localFileName}`;
+          let uploadRes = await sb.storage
             .from(GLOBAL_MEDIA_BUCKET)
             .upload(storagePath, bodyBuf, {
-              contentType: isVideo ? 'video/mp4' : 'image/png',
+              contentType: normalizedMime,
               upsert: true,
             });
-        }
-        if (!uploadRes.error) {
-          const { data: pubData } = sb.storage.from(GLOBAL_MEDIA_BUCKET).getPublicUrl(storagePath);
-          if (pubData?.publicUrl) {
-            remoteUrl = pubData.publicUrl;
+          if (uploadRes.error) {
+            uploadRes = await sb.storage
+              .from(GLOBAL_MEDIA_BUCKET)
+              .upload(storagePath, bodyBuf, {
+                contentType: isVideo ? 'video/mp4' : 'image/png',
+                upsert: true,
+              });
+          }
+          if (!uploadRes.error) {
+            const { data: pubData } = sb.storage.from(GLOBAL_MEDIA_BUCKET).getPublicUrl(storagePath);
+            if (pubData?.publicUrl) {
+              remoteUrl = pubData.publicUrl;
+            }
+          } else {
+            console.warn('[GlobalBG] Supabase Storage upload error:', uploadRes.error.message);
+            storagePath = null;
+          }
+          if (prevSlot?.storagePath) {
+            await sb.storage.from(GLOBAL_MEDIA_BUCKET).remove([prevSlot.storagePath]).catch(() => {});
           }
         }
-        if (prevSlot?.storagePath) {
-          await sb.storage.from(GLOBAL_MEDIA_BUCKET).remove([prevSlot.storagePath]).catch(() => {});
-        }
-      } catch {
-        // Local file serving remains active if bucket unavailable
+      } catch (err) {
+        console.warn('[GlobalBG] Storage upload exception:', err instanceof Error ? err.message : err);
       }
     }
+
+    // 2) Permanent Postgres Chunked Backup in user_moderation (guarantees zero 404s forever even without Storage)
+    const dbBackup = await persistGlobalBgSlotBinaryToDb(
+      sb,
+      slotNum,
+      mediaId,
+      normalizedMime,
+      bodyBuf,
+      verified.email
+    );
 
     const nowIso = new Date().toISOString();
     globalBackgroundConfig.slots[slotNum] = {
@@ -10637,10 +10964,11 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       storagePath,
       localFileName,
       type: isVideo ? 'video' : 'image',
-      mimeType: rawMime === 'application/octet-stream' ? (isVideo ? 'video/mp4' : 'image/png') : rawMime,
+      mimeType: normalizedMime,
       name: decodedName,
       sizeBytes: bodyBuf.length,
       uploadedAt: nowIso,
+      mediaMissing: false,
     };
     globalBackgroundConfig.updatedAt = nowIso;
 
@@ -10648,6 +10976,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
     res.json({
       ok: true,
+      persistedCloud: Boolean(remoteUrl || dbBackup.ok),
       config: getPublicGlobalBgConfig(),
     });
   });
@@ -10657,6 +10986,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     const verified = await verifyOwnerAdminRequest(req, res);
     if (!verified) return;
     await hydrateModerationFromDb(true);
+    await syncAllGlobalMediaFilesFromCloud(verified.supabase);
     const sb = verified.supabase;
 
     const nextEnabled =
@@ -10702,11 +11032,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     const prevSlot = globalBackgroundConfig.slots[slotNum];
     if (prevSlot?.localFileName) {
       const prevName = path.basename(prevSlot.localFileName);
-      for (const dir of [
-        getMediaStorageDir(),
-        path.resolve(process.cwd(), 'public', 'backgrounds'),
-        path.resolve(process.cwd(), '.veribox-media'),
-      ]) {
+      for (const dir of getAllMediaCandidateDirs()) {
         try {
           const localPath = path.join(dir, prevName);
           if (fs.existsSync(localPath)) fs.unlinkSync(localPath);
@@ -10718,6 +11044,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     if (sb && prevSlot?.storagePath) {
       await sb.storage.from(GLOBAL_MEDIA_BUCKET).remove([prevSlot.storagePath]).catch(() => {});
     }
+    await deleteGlobalBgSlotBinaryFromDb(sb, slotNum);
 
     globalBackgroundConfig.slots[slotNum] = null;
     globalBackgroundConfig.updatedAt = new Date().toISOString();

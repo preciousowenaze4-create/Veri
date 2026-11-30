@@ -318,6 +318,7 @@ export function ProfileTab({
   const globalSlotInputRefs = useRef<Array<HTMLInputElement | null>>([null, null, null]);
   const [uploadingGlobalSlot, setUploadingGlobalSlot] = useState<0 | 1 | 2 | null>(null);
   const [deletingGlobalSlot, setDeletingGlobalSlot] = useState<0 | 1 | 2 | null>(null);
+  const [brokenPreviewSlots, setBrokenPreviewSlots] = useState<Record<string, boolean>>({});
   const [savingGlobalBgConfig, setSavingGlobalBgConfig] = useState<boolean>(false);
   const [globalBgFeedback, setGlobalBgFeedback] = useState<{
     type: 'success' | 'error';
@@ -384,8 +385,13 @@ export function ProfileTab({
       return;
     }
 
-    const isVideo = file.type.startsWith('video/');
-    const isImage = file.type.startsWith('image/');
+    const lowerName = (file.name || '').toLowerCase();
+    const isVideo =
+      file.type.startsWith('video/') ||
+      /\.(mp4|mov|m4v|webm|3gp|mkv)$/i.test(lowerName);
+    const isImage =
+      file.type.startsWith('image/') ||
+      /\.(png|jpe?g|webp|gif|bmp|heic|heif|avif)$/i.test(lowerName);
     if (!isVideo && !isImage) {
       onShowToast?.('Please choose a valid video or picture');
       return;
@@ -1894,7 +1900,14 @@ export function ProfileTab({
                           const file = e.target.files?.[0];
                           e.target.value = '';
                           if (!file) return;
-                          if (!file.type.startsWith('video/') && !file.type.startsWith('image/')) {
+                          const lowerName = (file.name || '').toLowerCase();
+                          const looksLikeMedia =
+                            file.type.startsWith('video/') ||
+                            file.type.startsWith('image/') ||
+                            /\.(mp4|mov|m4v|webm|3gp|mkv|png|jpe?g|webp|gif|bmp|heic|heif|avif)$/i.test(
+                              lowerName
+                            );
+                          if (!looksLikeMedia) {
                             setGlobalBgFeedback({
                               type: 'error',
                               text: 'Please choose a valid video or picture file.',
@@ -1908,7 +1921,9 @@ export function ProfileTab({
                           if (res.ok) {
                             setGlobalBgFeedback({
                               type: 'success',
-                              text: `Slot ${slotIndex + 1} uploaded & saved live!`,
+                              text: globalBgConfig?.enabled
+                                ? `Slot ${slotIndex + 1} uploaded & showing live to everyone!`
+                                : `Slot ${slotIndex + 1} uploaded & saved! Tap Broadcast ON above to show live.`,
                             });
                           } else {
                             setGlobalBgFeedback({
@@ -1923,7 +1938,11 @@ export function ProfileTab({
                         <span className="font-display text-sm font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
                           Video / Picture {slotIndex + 1}
                         </span>
-                        {isLiveNow ? (
+                        {slotData && (slotData.mediaMissing || brokenPreviewSlots[slotData.id]) ? (
+                          <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 font-mono text-[10px] font-black uppercase text-amber-700 dark:text-amber-300">
+                            Re-upload Needed
+                          </span>
+                        ) : isLiveNow ? (
                           <span className="rounded-full bg-emerald-500 px-2.5 py-0.5 font-mono text-[10px] font-black uppercase text-white">
                             LIVE NOW
                           </span>
@@ -1939,27 +1958,54 @@ export function ProfileTab({
                       </div>
 
                       {slotData ? (
-                        <div className="relative h-44 w-full overflow-hidden rounded-xl border border-[#D4AF37]/30 bg-[#0A0906]">
-                          {slotData.type === 'video' ? (
-                            <video
-                              key={slotData.url}
-                              src={slotData.url}
-                              autoPlay
-                              loop
-                              muted
-                              playsInline
-                              preload="metadata"
-                              className="h-full w-full object-cover"
-                            />
-                          ) : (
-                            <img
-                              key={slotData.url}
-                              src={slotData.url}
-                              alt={slotData.name}
-                              className="h-full w-full object-cover"
-                            />
-                          )}
-                        </div>
+                        slotData.mediaMissing || brokenPreviewSlots[slotData.id] ? (
+                          <button
+                            type="button"
+                            disabled={isUploadingThis}
+                            onClick={() => globalSlotInputRefs.current[slotIndex]?.click()}
+                            className="flex h-44 w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-amber-500/50 bg-amber-500/10 px-4 text-center text-xs font-bold text-amber-800 hover:bg-amber-500/15 transition-colors cursor-pointer dark:text-amber-200"
+                          >
+                            <AlertTriangle className="h-6 w-6 text-amber-500" />
+                            <span>File missing from storage</span>
+                            <span className="text-[11px] font-semibold opacity-90">
+                              Tap here to re-upload Slot {slotIndex + 1}
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="relative h-44 w-full overflow-hidden rounded-xl border border-[#D4AF37]/30 bg-[#0A0906]">
+                            {slotData.type === 'video' ? (
+                              <video
+                                key={slotData.id}
+                                src={slotData.url}
+                                autoPlay
+                                loop
+                                muted
+                                playsInline
+                                preload="metadata"
+                                onError={(evt) => {
+                                  const vid = evt.currentTarget;
+                                  if (!vid.dataset.triedCompat) {
+                                    vid.dataset.triedCompat = '1';
+                                    vid.src = `${slotData.url}?compat=mp4`;
+                                    return;
+                                  }
+                                  setBrokenPreviewSlots((prev) => ({ ...prev, [slotData.id]: true }));
+                                }}
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <img
+                                key={slotData.id}
+                                src={slotData.url}
+                                alt={slotData.name}
+                                onError={() => {
+                                  setBrokenPreviewSlots((prev) => ({ ...prev, [slotData.id]: true }));
+                                }}
+                                className="h-full w-full object-cover"
+                              />
+                            )}
+                          </div>
+                        )
                       ) : (
                         <button
                           type="button"

@@ -415,6 +415,7 @@ export default function App() {
     return 'auto';
   });
   const [resolvedActiveBg, setResolvedActiveBg] = useState<ResolvedActiveBackground | null>(null);
+  const [allGlobalSlotsBroken, setAllGlobalSlotsBroken] = useState<boolean>(false);
   const activeBgObjectUrlRef = useRef<string | null>(null);
 
   // When an overlay (Sign In / Get Started or Corner Menu) is open, remove the rest of the homepage
@@ -507,6 +508,7 @@ export default function App() {
   const applyGlobalBgPayload = useCallback(
     (data: GlobalBackgroundConfig | null) => {
       if (!data || !Array.isArray(data.slots)) return;
+      setAllGlobalSlotsBroken(false);
       if (typeof data.serverNow === 'number' && Number.isFinite(data.serverNow)) {
         setGlobalBgServerOffsetMs(data.serverNow - Date.now());
       }
@@ -2076,14 +2078,20 @@ export default function App() {
       try {
         const token = await getAuthAccessToken();
         if (!token) return { ok: false, error: 'Missing active Supabase session token.' };
+        const lowerName = (file.name || '').toLowerCase();
+        const inferredImage =
+          file.type.startsWith('image/') ||
+          /\.(png|jpe?g|webp|gif|bmp|heic|heif|avif|svg)$/i.test(lowerName);
+        const inferredMime =
+          file.type || (inferredImage ? 'image/jpeg' : 'video/mp4');
         const res = await fetch('/api/admin/global-background/upload', {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${token}`,
             'x-slot-index': String(slot),
             'x-file-name': encodeURIComponent(file.name || `slot-${slot + 1}`),
-            'x-media-type': file.type.startsWith('image/') ? 'image' : 'video',
-            'Content-Type': file.type || 'application/octet-stream',
+            'x-media-type': inferredImage ? 'image' : 'video',
+            'Content-Type': inferredMime,
           },
           body: file,
           signal: AbortSignal.timeout(120000),
@@ -2098,8 +2106,15 @@ export default function App() {
         }
         if (data.config) {
           applyGlobalBgPayload(data.config);
+          if (data.config.enabled) {
+            handleChangeBgSourcePreference('owner');
+          }
         }
-        showToast(`Saved Global Slot ${slot + 1} for all users!`);
+        showToast(
+          data.config?.enabled
+            ? `Saved Global Slot ${slot + 1} — showing live to all users!`
+            : `Saved Global Slot ${slot + 1}! Turn Broadcast ON to show live.`
+        );
         return { ok: true };
       } catch (err) {
         return {
@@ -2108,7 +2123,13 @@ export default function App() {
         };
       }
     },
-    [isOwnerAdmin, getAuthAccessToken, applyGlobalBgPayload, showToast]
+    [
+      isOwnerAdmin,
+      getAuthAccessToken,
+      applyGlobalBgPayload,
+      handleChangeBgSourcePreference,
+      showToast,
+    ]
   );
 
   const handleSaveGlobalBgConfig = useCallback(
@@ -2140,6 +2161,9 @@ export default function App() {
         }
         if (data.config) {
           applyGlobalBgPayload(data.config);
+          if (data.config.enabled) {
+            handleChangeBgSourcePreference('owner');
+          }
         }
         if (typeof payload.enabled === 'boolean') {
           showToast(
@@ -2158,7 +2182,13 @@ export default function App() {
         };
       }
     },
-    [isOwnerAdmin, getAuthAccessToken, applyGlobalBgPayload, showToast]
+    [
+      isOwnerAdmin,
+      getAuthAccessToken,
+      applyGlobalBgPayload,
+      handleChangeBgSourcePreference,
+      showToast,
+    ]
   );
 
   const handleDeleteGlobalBgSlot = useCallback(
@@ -4411,7 +4441,8 @@ export default function App() {
   );
   const ownerBroadcastHasMedia = Boolean(
     globalBgConfig?.enabled &&
-      globalBgConfig.slots.some(Boolean) &&
+      !allGlobalSlotsBroken &&
+      globalBgConfig.slots.some((s) => Boolean(s && s.url && !s.mediaMissing)) &&
       !personalHasVisibleMedia
   );
   const isCustomBgActive = Boolean(
@@ -4436,6 +4467,7 @@ export default function App() {
         personalAllowed={Boolean(isOwnerAdmin || isWallpaperPaidActive)}
         preference={bgSourcePreference}
         onResolvedBackgroundChange={setResolvedActiveBg}
+        onGlobalSlotsBrokenChange={setAllGlobalSlotsBroken}
       />
 
       <div className="relative z-10 flex flex-1 min-h-0 flex-col w-full overflow-hidden">

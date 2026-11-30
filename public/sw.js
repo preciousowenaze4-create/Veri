@@ -1,4 +1,4 @@
-const CACHE_NAME = 'veribox-pwa-v2';
+const CACHE_NAME = 'veribox-pwa-v3';
 const BG_MEDIA_CACHE = 'veribox-global-bg-v1';
 const ASSETS_TO_CACHE = [
   '/',
@@ -129,6 +129,25 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Network-first for HTML navigation so UI layout updates apply immediately on open
+  if (event.request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
+    event.respondWith(
+      (async () => {
+        try {
+          const netRes = await fetch(event.request, { cache: 'no-cache' });
+          if (netRes && netRes.ok && netRes.type === 'basic') {
+            const clone = netRes.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', clone)).catch(() => {});
+          }
+          return netRes;
+        } catch {
+          return (await caches.match('/index.html')) || (await caches.match('/'));
+        }
+      })()
+    );
+    return;
+  }
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {
@@ -152,11 +171,7 @@ self.addEventListener('fetch', (event) => {
           });
           return response;
         })
-        .catch(() => {
-          if (event.request.mode === 'navigate') {
-            return caches.match('/index.html');
-          }
-        });
+        .catch(() => undefined);
     })
   );
 });

@@ -2,7 +2,7 @@
 <html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <meta name="HandheldFriendly" content="true" />
     <title>VeriBox — Professional Workspace &amp; Business Communication</title>
     <meta name="description" content="Verified personal and professional communication suite, custom domain messaging, and secure workspace accounts." />
@@ -76,14 +76,6 @@
       }
     </style>
     <script>
-      (function () {
-        try {
-          var vh = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
-          if (vh && vh > 0) {
-            document.documentElement.style.setProperty('--app-vh', vh + 'px');
-          }
-        } catch (e) {}
-      })();
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
           navigator.serviceWorker.register('/sw.js').catch(() => {});

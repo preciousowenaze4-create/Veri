@@ -528,39 +528,61 @@ export default function App() {
     [applyNumbersLockPayload]
   );
 
-  // Lock Safari / iOS / Android PWA pinch-zoom & synchronize exact viewport height across rotation
+  // Lock Safari / iOS / Android PWA pinch-zoom & reset viewport scroll cleanly across rotation and keyboard close
   useEffect(() => {
-    const syncViewportMetrics = (resetScroll = false) => {
-      const vh = window.visualViewport?.height || window.innerHeight;
-      if (vh > 0) {
-        document.documentElement.style.setProperty('--app-vh', `${Math.round(vh)}px`);
-      }
-      if (resetScroll) {
-        try {
-          window.scrollTo(0, 0);
-          document.documentElement.scrollTop = 0;
-          document.body.scrollTop = 0;
-        } catch {
-          // non-blocking
-        }
+    const isEditableFocused = () => {
+      const el = document.activeElement;
+      if (!el) return false;
+      const tag = el.tagName;
+      return (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        (el as HTMLElement).isContentEditable
+      );
+    };
+
+    const resetDocumentScroll = () => {
+      try {
+        window.scrollTo(0, 0);
+        document.documentElement.scrollTop = 0;
+        document.body.scrollTop = 0;
+      } catch {
+        // non-blocking
       }
     };
 
     let settleTimers: number[] = [];
     const handleOrientationOrResize = () => {
-      syncViewportMetrics(true);
+      resetDocumentScroll();
       settleTimers.forEach((id) => window.clearTimeout(id));
       settleTimers = [
-        window.setTimeout(() => syncViewportMetrics(true), 120),
-        window.setTimeout(() => syncViewportMetrics(true), 360),
+        window.setTimeout(resetDocumentScroll, 120),
+        window.setTimeout(resetDocumentScroll, 360),
       ];
     };
 
-    syncViewportMetrics(true);
+    const handleFocusOut = () => {
+      window.setTimeout(() => {
+        if (!isEditableFocused()) {
+          resetDocumentScroll();
+        }
+      }, 60);
+    };
+
+    const handleVisualViewportScroll = () => {
+      if (!isEditableFocused() && (window.visualViewport?.offsetTop || window.scrollY)) {
+        resetDocumentScroll();
+      }
+    };
+
+    resetDocumentScroll();
     window.addEventListener('resize', handleOrientationOrResize);
     window.addEventListener('orientationchange', handleOrientationOrResize);
     window.addEventListener('pageshow', handleOrientationOrResize);
+    window.addEventListener('focusout', handleFocusOut);
     window.visualViewport?.addEventListener('resize', handleOrientationOrResize);
+    window.visualViewport?.addEventListener('scroll', handleVisualViewportScroll);
 
     const preventGesture = (e: Event) => {
       e.preventDefault();
@@ -579,7 +601,9 @@ export default function App() {
       window.removeEventListener('resize', handleOrientationOrResize);
       window.removeEventListener('orientationchange', handleOrientationOrResize);
       window.removeEventListener('pageshow', handleOrientationOrResize);
+      window.removeEventListener('focusout', handleFocusOut);
       window.visualViewport?.removeEventListener('resize', handleOrientationOrResize);
+      window.visualViewport?.removeEventListener('scroll', handleVisualViewportScroll);
       document.removeEventListener('gesturestart', preventGesture);
       document.removeEventListener('gesturechange', preventGesture);
       document.removeEventListener('gestureend', preventGesture);
@@ -4798,7 +4822,7 @@ export default function App() {
             </div>
           )}
 
-      <main className={isBackgroundHidden ? 'hidden' : 'app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-7xl px-3 pb-7 pt-3 sm:px-6 sm:pt-5'}>
+      <main className={isBackgroundHidden ? 'hidden' : 'app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-7xl px-3 pb-4 pt-3 sm:px-6 sm:pt-5'}>
         {activeTab === 'home' && (
           <HomeEmailTab
             emailDomain={emailDomain}

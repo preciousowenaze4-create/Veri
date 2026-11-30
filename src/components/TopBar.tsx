@@ -28,7 +28,7 @@ export function TopBar({
   const initial = (userName || userEmail || 'V').trim().charAt(0).toUpperCase();
 
   return (
-    <header className="sticky top-0 z-30 w-full border-b border-[#D4AF37]/25 bg-[#FAF7F0]/80 pt-[max(0.25rem,env(safe-area-inset-top))] backdrop-blur-md dark:border-[#D4AF37]/25 dark:bg-[#0A0906]/75">
+    <header className="relative z-30 w-full shrink-0 border-b border-[#D4AF37]/25 bg-[#FAF7F0]/80 pt-[max(0.25rem,env(safe-area-inset-top))] backdrop-blur-md dark:border-[#D4AF37]/25 dark:bg-[#0A0906]/75">
       <div className="mx-auto flex h-[58px] w-full max-w-7xl items-center justify-between gap-2 px-3 sm:px-6">
         {/* Left: Menu Hamburger + Bold App Logo + Brand Wordmark */}
         <div className="flex items-center gap-2 min-w-0">

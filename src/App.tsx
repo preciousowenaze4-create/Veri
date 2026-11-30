@@ -4432,6 +4432,30 @@ export default function App() {
     resolvedActiveBg || personalHasVisibleMedia || ownerBroadcastHasMedia
   );
 
+  useEffect(() => {
+    document.documentElement.dataset.customBg = isCustomBgActive ? 'true' : 'false';
+  }, [isCustomBgActive]);
+
+  useEffect(() => {
+    const syncStandaloneClass = () => {
+      const navStandalone = Boolean((window.navigator as { standalone?: boolean }).standalone);
+      const mediaStandalone = Boolean(
+        window.matchMedia?.('(display-mode: standalone)')?.matches ||
+          window.matchMedia?.('(display-mode: fullscreen)')?.matches
+      );
+      document.documentElement.classList.toggle('vb-standalone', navStandalone || mediaStandalone);
+    };
+    syncStandaloneClass();
+    const mqStandalone = window.matchMedia?.('(display-mode: standalone)');
+    const mqFullscreen = window.matchMedia?.('(display-mode: fullscreen)');
+    mqStandalone?.addEventListener?.('change', syncStandaloneClass);
+    mqFullscreen?.addEventListener?.('change', syncStandaloneClass);
+    return () => {
+      mqStandalone?.removeEventListener?.('change', syncStandaloneClass);
+      mqFullscreen?.removeEventListener?.('change', syncStandaloneClass);
+    };
+  }, []);
+
   // Smoothly dismiss the pre-React VeriBox logo splash screen once auth, personal cache, and active wallpaper first frame are ready
   useEffect(() => {
     if (splashDismissedRef.current) return;
@@ -4492,26 +4516,26 @@ export default function App() {
 
   return (
     <>
+    {/* Full-Screen Zero-Blink Background Layer (Paid Personal Media or Owner 20-Min Relay) */}
+    <BackgroundLayer
+      globalConfig={globalBgConfig}
+      serverTimeOffsetMs={globalBgServerOffsetMs}
+      personalBackground={customBackground}
+      personalAllowed={Boolean(isOwnerAdmin || isWallpaperPaidActive)}
+      preference={bgSourcePreference}
+      onResolvedBackgroundChange={setResolvedActiveBg}
+      onGlobalSlotsBrokenChange={setAllGlobalSlotsBroken}
+      onMediaVisualReady={() => setMediaVisualReady(true)}
+    />
+
     <div
       data-custom-bg={isCustomBgActive}
-      className={`fixed inset-0 w-full flex flex-col overflow-hidden ${
+      className={`app-shell-viewport z-10 ${
         isCustomBgActive
           ? 'bg-transparent text-[#FAF6EC]'
           : 'bg-[#FAF7F0] text-[#1A160D] dark:bg-[#0A0906] dark:text-[#FAF6EC]'
       }`}
     >
-      {/* Full-Screen Zero-Blink Background Layer (Paid Personal Media or Owner 20-Min Relay) */}
-      <BackgroundLayer
-        globalConfig={globalBgConfig}
-        serverTimeOffsetMs={globalBgServerOffsetMs}
-        personalBackground={customBackground}
-        personalAllowed={Boolean(isOwnerAdmin || isWallpaperPaidActive)}
-        preference={bgSourcePreference}
-        onResolvedBackgroundChange={setResolvedActiveBg}
-        onGlobalSlotsBrokenChange={setAllGlobalSlotsBroken}
-        onMediaVisualReady={() => setMediaVisualReady(true)}
-      />
-
       <div className="relative z-10 flex flex-1 min-h-0 flex-col w-full overflow-hidden">
         {!isOverlayOpen && (
           <>

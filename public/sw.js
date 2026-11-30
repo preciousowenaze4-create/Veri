@@ -1,4 +1,4 @@
-const CACHE_NAME = 'veribox-pwa-v3';
+const CACHE_NAME = 'veribox-pwa-v4';
 const BG_MEDIA_CACHE = 'veribox-global-bg-v1';
 const ASSETS_TO_CACHE = [
   '/',

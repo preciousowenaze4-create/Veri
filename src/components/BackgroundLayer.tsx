@@ -561,7 +561,7 @@ export function BackgroundLayer({
     <div
       data-keep-solid="true"
       aria-hidden="true"
-      className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-[#0A0906]"
+      className="vb-bg-layer"
     >
       {layers.map((layer, idx) => {
         const isIncomingOverlay = idx > 0;

@@ -76,6 +76,18 @@
       }
     </style>
     <script>
+      (function () {
+        try {
+          var isStandalone =
+            window.navigator.standalone === true ||
+            (window.matchMedia &&
+              (window.matchMedia('(display-mode: standalone)').matches ||
+                window.matchMedia('(display-mode: fullscreen)').matches));
+          if (isStandalone) {
+            document.documentElement.classList.add('vb-standalone');
+          }
+        } catch (e) {}
+      })();
       if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
           navigator.serviceWorker.register('/sw.js').catch(() => {});

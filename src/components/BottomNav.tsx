@@ -25,9 +25,9 @@ export function BottomNav({
   return (
     <nav
       aria-label="Primary bottom navigation"
-      className="relative z-45 w-full shrink-0 border-t border-[#D4AF37]/35 bg-[#FAF7F0]/90 backdrop-blur-xl pt-1 pb-[max(0.3rem,calc(env(safe-area-inset-bottom,0px)*0.55))] shadow-2xl dark:border-[#D4AF37]/30 dark:bg-[#0A0906]/90"
+      className="relative z-45 w-full shrink-0 border-t border-[#D4AF37]/35 bg-[#FAF7F0]/90 backdrop-blur-xl pt-1 pb-[max(0.35rem,calc(env(safe-area-inset-bottom,0px)*0.6))] shadow-2xl dark:border-[#D4AF37]/30 dark:bg-[#0A0906]/90"
     >
-      <div className="mx-auto grid h-[50px] w-full max-w-3xl grid-cols-5 items-center px-1.5 sm:px-2">
+      <div className="mx-auto grid h-[52px] w-full max-w-3xl grid-cols-5 items-center px-1.5 sm:px-2">
         {NAV_ITEMS.map(({ id, label, Icon }) => {
           const isActive = activeTab === id;
           return (

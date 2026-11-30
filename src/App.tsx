@@ -21,13 +21,14 @@ import { DepositModal } from './components/DepositModal';
 import { HomeEmailTab } from './components/HomeEmailTab';
 import { ImageGenTab } from './components/ImageGenTab';
 import { ProfileTab, type ProfileSubTab } from './components/ProfileTab';
-import { AndroidInstallBanner } from './components/PWAInstallButton';
+import { AndroidAutoInstallModal, AndroidInstallBanner } from './components/PWAInstallButton';
 import {
   PhoneNotificationAccessBanner,
   RealtimeNotificationCenter,
 } from './components/RealtimeNotificationCenter';
 import { SmsTab } from './components/SmsTab';
 import { TopBar } from './components/TopBar';
+import { VerifiedBadgeModal } from './components/VerifiedBadgeModal';
 import { WallpaperSubscriptionModal } from './components/WallpaperSubscriptionModal';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {

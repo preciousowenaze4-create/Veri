@@ -6,7 +6,9 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "portrait-primary",
+  "prefer_related_applications": false,
+  "categories": ["utilities", "productivity", "communication"],
   "background_color": "#0A0906",
   "theme_color": "#0A0906",
   "icons": [

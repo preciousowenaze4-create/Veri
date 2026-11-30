@@ -60,6 +60,8 @@ import type {
   TempEmailAccount,
   UserModerationAction,
   UserModerationStatus,
+  VerifiedBadgeColor,
+  VerifiedBadgeSubscriptionRecord,
   WallpaperPlanTier,
   WallpaperSubscriptionState,
   WalletTransferRecord,
@@ -83,6 +85,9 @@ export type ProfileSubTab = 'account' | 'transfers' | 'admin';
 interface ProfileTabProps {
   isAuthenticated: boolean;
   isAccountVerified?: boolean;
+  badgeColor?: VerifiedBadgeColor | null;
+  badgeSubscription?: VerifiedBadgeSubscriptionRecord | null;
+  onOpenBadgeModal?: () => void;
   isOwnerAdmin?: boolean;
   ownerEmail?: string;
   emailDomain?: string;
@@ -227,6 +232,9 @@ type AdminTransferFilter = 'all' | 'p2p_transfer' | 'deposit' | 'debit' | 'refun
 export function ProfileTab({
   isAuthenticated,
   isAccountVerified = false,
+  badgeColor = null,
+  badgeSubscription = null,
+  onOpenBadgeModal,
   isOwnerAdmin = false,
   ownerEmail = 'preciousddkid@gmail.com',
   emailDomain = 'veribox.name.ng',
@@ -399,14 +407,18 @@ export function ProfileTab({
       return;
     }
 
-    if (
-      !isOwnerAdmin &&
-      isVideo &&
-      wallpaperSub?.subscription?.planTier === 'standard'
-    ) {
-      onShowToast?.('Picture Pass covers photos. Upgrade to Video + Photo Pass for videos.');
-      onOpenWallpaperPaywall?.({ initialPlanTier: 'pro', openPickerAfterPay: true });
-      return;
+    if (!isOwnerAdmin) {
+      const activeTier = wallpaperSub?.subscription?.planTier;
+      if (activeTier === 'standard' && isVideo) {
+        onShowToast?.('Picture Pass covers photos only. Upgrade to Video or Pro Pass for video wallpapers.');
+        onOpenWallpaperPaywall?.({ initialPlanTier: 'video', openPickerAfterPay: true });
+        return;
+      }
+      if (activeTier === 'video' && isImage) {
+        onShowToast?.('Video Pass covers video wallpapers only. Upgrade to Pro Pass for photos.');
+        onOpenWallpaperPaywall?.({ initialPlanTier: 'pro', openPickerAfterPay: true });
+        return;
+      }
     }
 
     setBgUploading(true);
@@ -860,8 +872,8 @@ export function ProfileTab({
                   ? userName || userEmail || 'VeriBox Account'
                   : 'Guest Preview'}
               </h2>
-              {isAuthenticated && isAccountVerified && (
-                <VerifiedBadge size="md" />
+              {isAuthenticated && (isAccountVerified || Boolean(badgeColor)) && (
+                <VerifiedBadge size="md" color={badgeColor || 'blue'} />
               )}
               {isOwnerAdmin && (
                 <span className="rounded-full bg-[#D4AF37] px-2 py-0.5 font-mono text-[10px] font-black uppercase text-[#0A0906]">
@@ -883,6 +895,49 @@ export function ProfileTab({
                 }`}
               />
               <span>{isAuthenticated ? 'Supabase · Active' : 'Sign in to sync'}</span>
+            </div>
+          </section>
+
+          {/* Paid Verified Badge Card */}
+          <section className="rounded-2xl border border-[#D4AF37]/30 bg-white p-4 sm:p-5 text-left shadow-sm dark:bg-[#14120D]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#D4AF37]/15 text-[#8A6208] dark:text-[#F5D77A]">
+                  <ShieldCheck className="h-5 w-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <h3 className="font-display text-sm font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+                      Account Verification Badge
+                    </h3>
+                    {(badgeColor || isAccountVerified) && (
+                      <VerifiedBadge size="sm" color={badgeColor || 'blue'} />
+                    )}
+                  </div>
+                  <p className="text-[11px] text-[#6E6552] dark:text-[#A89F8C]">
+                    {badgeSubscription
+                      ? `${badgeSubscription.badgeColor.toUpperCase()} Badge active until ${new Date(badgeSubscription.expiresAt).toLocaleDateString()}`
+                      : isAccountVerified
+                        ? 'Account Verified'
+                        : 'Blue, Gold, or Red tick badge · Starting ₦6,000'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isAuthenticated) {
+                    onOpenAuth();
+                  } else {
+                    onOpenBadgeModal?.();
+                  }
+                }}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#D4AF37] px-3.5 py-1.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] shadow-sm active:scale-95 cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>{badgeSubscription || isAccountVerified ? 'Manage Badge' : 'Get Verified Badge'}</span>
+              </button>
             </div>
           </section>
 
@@ -939,7 +994,9 @@ export function ProfileTab({
                     <p className="font-bold">
                       {wallpaperSub.subscription.planTier === 'pro'
                         ? 'Video + Photo Pass Active'
-                        : 'Picture Pass Active'}{' '}
+                        : wallpaperSub.subscription.planTier === 'video'
+                          ? 'Video Pass Active'
+                          : 'Picture Pass Active'}{' '}
                       · Until{' '}
                       {new Date(wallpaperSub.subscription.expiresAt).toLocaleDateString(undefined, {
                         day: 'numeric',
@@ -979,7 +1036,9 @@ export function ProfileTab({
               accept={
                 !isOwnerAdmin && wallpaperSub?.subscription?.planTier === 'standard'
                   ? 'image/*'
-                  : 'video/*,image/*'
+                  : !isOwnerAdmin && wallpaperSub?.subscription?.planTier === 'video'
+                    ? 'video/*'
+                    : 'video/*,image/*'
               }
               className="hidden"
               onChange={handleUploadBackgroundFile}
@@ -2895,7 +2954,9 @@ export function ProfileTab({
                             <p className="font-mono text-xs font-extrabold text-[#1A160D] truncate dark:text-[#FAF6EC]">
                               {u.email || u.id}
                             </p>
-                            {u.status === 'verified' && <VerifiedBadge size="sm" />}
+                            {(u.status === 'verified' || u.badgeColor) && (
+                              <VerifiedBadge size="sm" color={u.badgeColor || 'blue'} />
+                            )}
                             {u.strictBanned && (
                               <span className="rounded bg-rose-500/15 px-1.5 py-0.5 font-mono text-[9.5px] font-bold text-rose-600 dark:text-rose-300">
                                 STRICT BAN
@@ -3728,19 +3789,34 @@ export function ProfileTab({
               )}
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    onCopyText(
-                      `${window.location.origin}/.well-known/assetlinks.json`,
-                      'AssetLinks URL'
-                    )
-                  }
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#D4AF37]/30 px-3 py-1.5 text-xs font-bold text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8] cursor-pointer"
-                >
-                  <Copy className="h-3.5 w-3.5" />
-                  <span>Copy AssetLinks URL</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onCopyText(
+                        `${window.location.origin}/manifest.json`,
+                        'Web Manifest URL'
+                      )
+                    }
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#D4AF37]/30 px-3 py-1.5 text-xs font-bold text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8] cursor-pointer"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Copy Web Manifest URL</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onCopyText(
+                        `${window.location.origin}/.well-known/assetlinks.json`,
+                        'AssetLinks URL'
+                      )
+                    }
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-[#D4AF37]/30 px-3 py-1.5 text-xs font-bold text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8] cursor-pointer"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Copy AssetLinks URL</span>
+                  </button>
+                </div>
                 <button
                   type="button"
                   disabled={savingApkConfig}

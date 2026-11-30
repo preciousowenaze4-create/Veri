@@ -41,6 +41,7 @@ interface WallpaperSubscriptionModalProps {
 }
 
 const FALLBACK_QUOTES: WallpaperPlanQuote[] = [
+  // 1. STANDARD (Picture Only)
   {
     planTier: 'standard',
     planLabel: 'Picture Pass',
@@ -52,11 +53,12 @@ const FALLBACK_QUOTES: WallpaperPlanQuote[] = [
     durationDays: 30,
     bonusDays: 5,
     totalDays: 35,
-    amountNgn: 400,
-    originalAmountNgn: 800,
+    amountNgn: 800,
+    originalAmountNgn: 1600,
     discountPercent: 50,
-    perMonthNgn: 343,
+    perMonthNgn: 686,
     allowsVideo: false,
+    allowsPicture: true,
   },
   {
     planTier: 'standard',
@@ -69,11 +71,12 @@ const FALLBACK_QUOTES: WallpaperPlanQuote[] = [
     durationDays: 150,
     bonusDays: 20,
     totalDays: 170,
-    amountNgn: 1500,
-    originalAmountNgn: 3500,
-    discountPercent: 57,
-    perMonthNgn: 265,
+    amountNgn: 3000,
+    originalAmountNgn: 6000,
+    discountPercent: 50,
+    perMonthNgn: 529,
     allowsVideo: false,
+    allowsPicture: true,
   },
   {
     planTier: 'standard',
@@ -86,11 +89,12 @@ const FALLBACK_QUOTES: WallpaperPlanQuote[] = [
     durationDays: 365,
     bonusDays: 45,
     totalDays: 410,
-    amountNgn: 3000,
-    originalAmountNgn: 7500,
-    discountPercent: 60,
-    perMonthNgn: 222,
+    amountNgn: 6000,
+    originalAmountNgn: 12000,
+    discountPercent: 50,
+    perMonthNgn: 439,
     allowsVideo: false,
+    allowsPicture: true,
   },
   {
     planTier: 'standard',
@@ -103,15 +107,18 @@ const FALLBACK_QUOTES: WallpaperPlanQuote[] = [
     durationDays: 730,
     bonusDays: 90,
     totalDays: 820,
-    amountNgn: 5000,
-    originalAmountNgn: 14000,
-    discountPercent: 64,
-    perMonthNgn: 185,
+    amountNgn: 10000,
+    originalAmountNgn: 24000,
+    discountPercent: 58,
+    perMonthNgn: 366,
     allowsVideo: false,
+    allowsPicture: true,
   },
+
+  // 2. VIDEO ONLY
   {
-    planTier: 'pro',
-    planLabel: 'Video + Picture',
+    planTier: 'video',
+    planLabel: 'Video Only Pass',
     billingPeriod: 'monthly',
     periodLabel: 'Monthly',
     periodShortLabel: '1 month',
@@ -120,32 +127,108 @@ const FALLBACK_QUOTES: WallpaperPlanQuote[] = [
     durationDays: 30,
     bonusDays: 7,
     totalDays: 37,
-    amountNgn: 700,
-    originalAmountNgn: 1400,
+    amountNgn: 1000,
+    originalAmountNgn: 2000,
     discountPercent: 50,
-    perMonthNgn: 568,
+    perMonthNgn: 811,
     allowsVideo: true,
+    allowsPicture: false,
   },
   {
-    planTier: 'pro',
-    planLabel: 'Video + Picture',
+    planTier: 'video',
+    planLabel: 'Video Only Pass',
     billingPeriod: '5months',
     periodLabel: '5 Months',
     periodShortLabel: '5 months',
     bonusChoice: 'bonus_time',
     baseMonths: 5,
     durationDays: 150,
-    bonusDays: 30,
-    totalDays: 180,
-    amountNgn: 2500,
-    originalAmountNgn: 6000,
-    discountPercent: 58,
-    perMonthNgn: 417,
+    bonusDays: 25,
+    totalDays: 175,
+    amountNgn: 3800,
+    originalAmountNgn: 7600,
+    discountPercent: 50,
+    perMonthNgn: 651,
     allowsVideo: true,
+    allowsPicture: false,
+  },
+  {
+    planTier: 'video',
+    planLabel: 'Video Only Pass',
+    billingPeriod: 'yearly',
+    periodLabel: 'Yearly',
+    periodShortLabel: '1 year',
+    bonusChoice: 'bonus_time',
+    baseMonths: 12,
+    durationDays: 365,
+    bonusDays: 50,
+    totalDays: 415,
+    amountNgn: 7500,
+    originalAmountNgn: 15000,
+    discountPercent: 50,
+    perMonthNgn: 542,
+    allowsVideo: true,
+    allowsPicture: false,
+  },
+  {
+    planTier: 'video',
+    planLabel: 'Video Only Pass',
+    billingPeriod: '2years',
+    periodLabel: '2 Years',
+    periodShortLabel: '2 years',
+    bonusChoice: 'bonus_time',
+    baseMonths: 24,
+    durationDays: 730,
+    bonusDays: 100,
+    totalDays: 830,
+    amountNgn: 12500,
+    originalAmountNgn: 28000,
+    discountPercent: 55,
+    perMonthNgn: 452,
+    allowsVideo: true,
+    allowsPicture: false,
+  },
+
+  // 3. PRO (Video + Picture)
+  {
+    planTier: 'pro',
+    planLabel: 'Video + Picture Pass',
+    billingPeriod: 'monthly',
+    periodLabel: 'Monthly',
+    periodShortLabel: '1 month',
+    bonusChoice: 'bonus_time',
+    baseMonths: 1,
+    durationDays: 30,
+    bonusDays: 10,
+    totalDays: 40,
+    amountNgn: 1500,
+    originalAmountNgn: 3000,
+    discountPercent: 50,
+    perMonthNgn: 1125,
+    allowsVideo: true,
+    allowsPicture: true,
   },
   {
     planTier: 'pro',
-    planLabel: 'Video + Picture',
+    planLabel: 'Video + Picture Pass',
+    billingPeriod: '5months',
+    periodLabel: '5 Months',
+    periodShortLabel: '5 months',
+    bonusChoice: 'bonus_time',
+    baseMonths: 5,
+    durationDays: 150,
+    bonusDays: 35,
+    totalDays: 185,
+    amountNgn: 5500,
+    originalAmountNgn: 11000,
+    discountPercent: 50,
+    perMonthNgn: 892,
+    allowsVideo: true,
+    allowsPicture: true,
+  },
+  {
+    planTier: 'pro',
+    planLabel: 'Video + Picture Pass',
     billingPeriod: 'yearly',
     periodLabel: 'Yearly',
     periodShortLabel: '1 year',
@@ -154,15 +237,16 @@ const FALLBACK_QUOTES: WallpaperPlanQuote[] = [
     durationDays: 365,
     bonusDays: 60,
     totalDays: 425,
-    amountNgn: 5000,
-    originalAmountNgn: 12500,
-    discountPercent: 60,
-    perMonthNgn: 357,
+    amountNgn: 10000,
+    originalAmountNgn: 22000,
+    discountPercent: 55,
+    perMonthNgn: 706,
     allowsVideo: true,
+    allowsPicture: true,
   },
   {
     planTier: 'pro',
-    planLabel: 'Video + Picture',
+    planLabel: 'Video + Picture Pass',
     billingPeriod: '2years',
     periodLabel: '2 Years',
     periodShortLabel: '2 years',
@@ -171,11 +255,12 @@ const FALLBACK_QUOTES: WallpaperPlanQuote[] = [
     durationDays: 730,
     bonusDays: 120,
     totalDays: 850,
-    amountNgn: 8500,
-    originalAmountNgn: 24000,
-    discountPercent: 65,
-    perMonthNgn: 304,
+    amountNgn: 17000,
+    originalAmountNgn: 40000,
+    discountPercent: 58,
+    perMonthNgn: 600,
     allowsVideo: true,
+    allowsPicture: true,
   },
 ];
 
@@ -355,12 +440,12 @@ export function WallpaperSubscriptionModal({
       });
       return;
     }
-    if (canPayFromWallet) {
-      void executeWalletSubscribe();
-      return;
-    }
     if (paystackConfigured) {
       void executeDirectCheckout();
+      return;
+    }
+    if (canPayFromWallet) {
+      void executeWalletSubscribe();
       return;
     }
     onClose();
@@ -525,26 +610,39 @@ export function WallpaperSubscriptionModal({
                   type="button"
                   data-selected={planTier === 'standard' ? 'true' : undefined}
                   onClick={() => setPlanTier('standard')}
-                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1 text-[11px] sm:text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     planTier === 'standard'
                       ? 'border border-[#D4AF37]/75 bg-[#352F23] text-white shadow-xs'
                       : 'text-[#9E9582] hover:text-white'
                   }`}
                 >
                   <ImageIcon className="h-3.5 w-3.5" />
-                  <span>Picture Pass</span>
+                  <span>Photo Only</span>
                 </button>
                 <button
                   type="button"
-                  data-selected={planTier === 'pro' ? 'true' : undefined}
-                  onClick={() => setPlanTier('pro')}
-                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    planTier === 'pro'
+                  data-selected={planTier === 'video' ? 'true' : undefined}
+                  onClick={() => setPlanTier('video')}
+                  className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1 text-[11px] sm:text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    planTier === 'video'
                       ? 'border border-[#D4AF37]/75 bg-[#352F23] text-[#FCE69B] shadow-xs'
                       : 'text-[#9E9582] hover:text-white'
                   }`}
                 >
                   <Video className="h-3.5 w-3.5" />
+                  <span>Video Only</span>
+                </button>
+                <button
+                  type="button"
+                  data-selected={planTier === 'pro' ? 'true' : undefined}
+                  onClick={() => setPlanTier('pro')}
+                  className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2 py-1 text-[11px] sm:text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    planTier === 'pro'
+                      ? 'border border-[#D4AF37]/75 bg-[#352F23] text-[#FCE69B] shadow-xs'
+                      : 'text-[#9E9582] hover:text-white'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
                   <span>Video + Photo</span>
                 </button>
               </div>

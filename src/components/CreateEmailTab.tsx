@@ -165,10 +165,20 @@ export function CreateEmailTab({
   const [checkingStepBalance, setCheckingStepBalance] = useState(false);
   const [liveServerBalance, setLiveServerBalance] = useState<number | null>(null);
 
-  // Terms Checkboxes
-  const [agreeSpamShield, setAgreeSpamShield] = useState(true);
-  const [agreeOtpExtract, setAgreeOtpExtract] = useState(true);
-  const [agreeEncryption, setAgreeEncryption] = useState(true);
+  // Real-time Cloudflare / Domain DNS Trust
+  const [domainDnsTrust, setDomainDnsTrust] = useState<{
+    allDnsConfigured: boolean;
+    verifiedCount: number;
+    records?: { mx: boolean; spf: boolean; dkim: boolean; dmarc: boolean };
+    trustScore: number;
+  } | null>(null);
+
+  // Terms Checkboxes & Scroll Gate (Starts false; requires scroll to bottom + all 3 ticks)
+  const [agreeSpamShield, setAgreeSpamShield] = useState(false);
+  const [agreeOtpExtract, setAgreeOtpExtract] = useState(false);
+  const [agreeEncryption, setAgreeEncryption] = useState(false);
+  const [hasScrolledTermsToBottom, setHasScrolledTermsToBottom] = useState(false);
+  const termsBoxRef = useRef<HTMLDivElement | null>(null);
 
   // Error & Submission
   const [error, setError] = useState<string | null>(null);
@@ -277,6 +287,13 @@ export function CreateEmailTab({
     setBrowserProgress(35);
     const pTimer = setTimeout(() => setBrowserProgress(85), 160);
 
+    if (nextScreen === 'terms') {
+      setAgreeSpamShield(false);
+      setAgreeOtpExtract(false);
+      setAgreeEncryption(false);
+      setHasScrolledTermsToBottom(false);
+    }
+
     setTimeout(() => {
       clearTimeout(pTimer);
       setBrowserProgress(100);
@@ -287,6 +304,32 @@ export function CreateEmailTab({
       setTimeout(() => setBrowserProgress(0), 200);
     }, delayMs);
   };
+
+  useEffect(() => {
+    if (screen !== 'choose') return;
+    let active = true;
+    void fetch('/api/email/domain-trust', { cache: 'default' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setDomainDnsTrust(data);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [screen]);
+
+  useEffect(() => {
+    if (screen !== 'terms') return;
+    const t = window.setTimeout(() => {
+      const el = termsBoxRef.current;
+      if (el && el.scrollHeight <= el.clientHeight + 4) {
+        setHasScrolledTermsToBottom(true);
+      }
+    }, 120);
+    return () => window.clearTimeout(t);
+  }, [screen]);
 
   const handleLaunchBrowser = () => {
     if (!isAuthenticated) {
@@ -2296,49 +2339,75 @@ export function CreateEmailTab({
                 </div>
 
                 {/* Scrollable Terms & Options Box */}
-                <div className="max-h-48 overflow-y-auto space-y-2 rounded-2xl border border-[#D4AF37]/25 bg-[#FAF7F0]/60 p-3.5 text-xs text-[#3E3522] dark:bg-[#0A0906]/80 dark:text-[#D5CCB8]">
+                <div
+                  ref={termsBoxRef}
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 16) {
+                      setHasScrolledTermsToBottom(true);
+                    }
+                  }}
+                  className="max-h-48 overflow-y-auto space-y-2.5 rounded-2xl border border-[#D4AF37]/35 bg-[#FAF7F0]/80 p-3.5 text-xs text-[#3E3522] dark:bg-[#0A0906]/90 dark:text-[#D5CCB8] focus:outline-none"
+                  tabIndex={0}
+                  aria-label="Terms of VeriBox Custom Mail"
+                >
                   <p className="font-bold text-[#1A160D] dark:text-[#FAF6EC]">
                     Terms of VeriBox Custom Domain Mail (@{activeDomain}):
                   </p>
                   <p className="leading-relaxed">
                     By tapping Allow &amp; Confirm, you activate your dedicated @{activeDomain} mailbox. Your
-                    inbox receives incoming verification codes and emails routed to {activeDomain} in real time.
+                    inbox receives incoming verification codes and emails routed to {activeDomain} in real time with enterprise Cloudflare routing.
+                  </p>
+                  <p className="leading-relaxed text-[11px] opacity-85">
+                    1. <strong>Strict Zero-Log Security:</strong> Verification messages are processed and delivered directly to your session. We never inspect, store, or sell email contents.
+                  </p>
+                  <p className="leading-relaxed text-[11px] opacity-85">
+                    2. <strong>Autonomous 4-Digit Password Recovery:</strong> Mailbox passwords can be reset across any device using a secure 4-digit verification code delivered to your registered account email.
+                  </p>
+                  <p className="leading-relaxed text-[11px] opacity-85">
+                    3. <strong>Anti-Spam &amp; Bot Defense:</strong> Automated filters shield your inbox from malicious payloads, brute-force attempts, and unauthorized relaying.
                   </p>
 
-                  <div className="pt-2 space-y-2">
-                    <label className="flex items-start gap-2.5 cursor-pointer">
+                  <div className="pt-2 space-y-2.5 border-t border-[#D4AF37]/20">
+                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         checked={agreeSpamShield}
                         onChange={(e) => setAgreeSpamShield(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded border-[#D4AF37]/40 accent-[#D4AF37]"
+                        className="mt-0.5 h-4 w-4 rounded border-[#D4AF37]/50 accent-[#D4AF37] cursor-pointer"
                       />
-                      <span>Automatic incoming bot &amp; spam shielding</span>
+                      <span className="font-semibold text-[#1A160D] dark:text-[#FAF6EC]">
+                        Automatic incoming bot &amp; spam shielding
+                      </span>
                     </label>
 
-                    <label className="flex items-start gap-2.5 cursor-pointer">
+                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         checked={agreeOtpExtract}
                         onChange={(e) => setAgreeOtpExtract(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded border-[#D4AF37]/40 accent-[#D4AF37]"
+                        className="mt-0.5 h-4 w-4 rounded border-[#D4AF37]/50 accent-[#D4AF37] cursor-pointer"
                       />
-                      <span>Automatic OTP code extraction &amp; copy icon</span>
+                      <span className="font-semibold text-[#1A160D] dark:text-[#FAF6EC]">
+                        Automatic OTP code extraction &amp; copy icon
+                      </span>
                     </label>
 
-                    <label className="flex items-start gap-2.5 cursor-pointer">
+                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
                       <input
                         type="checkbox"
                         checked={agreeEncryption}
                         onChange={(e) => setAgreeEncryption(e.target.checked)}
-                        className="mt-0.5 h-4 w-4 rounded border-[#D4AF37]/40 accent-[#D4AF37]"
+                        className="mt-0.5 h-4 w-4 rounded border-[#D4AF37]/50 accent-[#D4AF37] cursor-pointer"
                       />
-                      <span>Password-protected recovery on this device</span>
+                      <span className="font-semibold text-[#1A160D] dark:text-[#FAF6EC]">
+                        Password-protected recovery on this device
+                      </span>
                     </label>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between pt-5">
+                <div className="flex items-center justify-between pt-5 gap-3">
                   <button
                     type="button"
                     onClick={() => navigateBrowserTo('password')}
@@ -2349,28 +2418,39 @@ export function CreateEmailTab({
                     <span>Back</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => void handleAllowAndFinish()}
-                    disabled={creatingFinal}
-                    className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-full bg-[#D4AF37] px-8 py-2.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] shadow-lg shadow-[#D4AF37]/25 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {creatingFinal ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        <span>Activating...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Check className="h-4 w-4 stroke-[3]" />
-                        <span>
-                          {isOwnerAdmin
-                            ? 'Allow & Confirm'
-                            : `Allow & Confirm · ₦${CREATE_EMAIL_FEE_NGN}`}
-                        </span>
-                      </>
-                    )}
-                  </button>
+                  {(!hasScrolledTermsToBottom || !agreeSpamShield || !agreeOtpExtract || !agreeEncryption) ? (
+                    <div className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-right">
+                      <Lock className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                      <span className="text-[11px] font-extrabold text-amber-700 dark:text-amber-300">
+                        {!hasScrolledTermsToBottom
+                          ? 'Scroll terms to bottom to unlock'
+                          : 'Check all 3 boxes above'}
+                      </span>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleAllowAndFinish()}
+                      disabled={creatingFinal}
+                      className="inline-flex min-h-[46px] items-center justify-center gap-2 rounded-full bg-[#D4AF37] px-8 py-2.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] shadow-lg shadow-[#D4AF37]/25 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer animate-in fade-in"
+                    >
+                      {creatingFinal ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          <span>Activating...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Check className="h-4 w-4 stroke-[3]" />
+                          <span>
+                            {isOwnerAdmin
+                              ? 'Allow & Confirm'
+                              : `Allow & Confirm · ₦${CREATE_EMAIL_FEE_NGN}`}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               </div>
             )}

@@ -449,10 +449,53 @@ export interface StrictBanEntry {
   createdAt: string;
 }
 
+export type VerifiedBadgeColor = 'blue' | 'gold' | 'red';
+export type BadgeBillingPeriod = 'monthly' | 'yearly';
+
+export interface VerifiedBadgeQuote {
+  badgeColor: VerifiedBadgeColor;
+  badgeLabel: string;
+  billingPeriod: BadgeBillingPeriod;
+  periodLabel: string;
+  periodShortLabel: string;
+  durationDays: number;
+  amountNgn: number;
+  originalAmountNgn: number;
+  discountPercent: number;
+}
+
+export interface VerifiedBadgeSubscriptionRecord {
+  userId: string;
+  email: string | null;
+  badgeColor: VerifiedBadgeColor;
+  billingPeriod: BadgeBillingPeriod;
+  amountNgn: number;
+  startedAt: string;
+  expiresAt: string;
+  durationDays: number;
+  paymentMethod: 'paystack' | 'owner_grant';
+  reference: string;
+  updatedAt: string;
+}
+
+export interface VerifiedBadgeState {
+  active: boolean;
+  expired: boolean;
+  isVerified: boolean;
+  badgeColor: VerifiedBadgeColor | null;
+  userId: string | null;
+  subscription: VerifiedBadgeSubscriptionRecord | null;
+  serverNow: number;
+  paystackConfigured?: boolean;
+  plans?: VerifiedBadgeQuote[];
+}
+
 export interface UserModerationLockoutState {
   blocked: boolean;
   status: UserModerationStatus;
   isVerified?: boolean;
+  badgeColor?: VerifiedBadgeColor | null;
+  badgeSubscription?: VerifiedBadgeSubscriptionRecord | null;
   reason: string | null;
   strict: boolean;
   matchType?: 'user' | 'email' | 'ip' | null;
@@ -474,6 +517,7 @@ export interface AdminManagedUser {
   emailConfirmed: boolean;
   authProvider?: string | null;
   status: UserModerationStatus;
+  badgeColor?: VerifiedBadgeColor | null;
   bannedUntil: string | null;
   walletBalance: number;
   mailboxCount: number;
@@ -559,7 +603,7 @@ export interface GlobalBackgroundConfig {
   numbersLock?: NumbersLockConfig;
 }
 
-export type WallpaperPlanTier = 'standard' | 'pro';
+export type WallpaperPlanTier = 'standard' | 'video' | 'pro';
 export type WallpaperBillingPeriod = 'monthly' | '5months' | 'yearly' | '2years';
 export type WallpaperBonusChoice = 'bonus_time' | 'hd_swaps';
 
@@ -579,6 +623,7 @@ export interface WallpaperPlanQuote {
   discountPercent: number;
   perMonthNgn: number;
   allowsVideo: boolean;
+  allowsPicture: boolean;
 }
 
 export interface WallpaperSubscriptionRecord {

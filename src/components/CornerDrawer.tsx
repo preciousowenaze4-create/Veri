@@ -12,16 +12,18 @@ import {
   User,
   X,
 } from 'lucide-react';
-import type { PlatformFilter, TabId } from '../types';
+import type { PlatformFilter, TabId, VerifiedBadgeColor } from '../types';
 import { formatCompactNaira } from '../utils/formatNaira';
 import { AppLogo } from './AppLogo';
 import { PWAInstallButton } from './PWAInstallButton';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface CornerDrawerProps {
   open: boolean;
   isAuthenticated: boolean;
   userEmail?: string | null;
   userName?: string | null;
+  badgeColor?: VerifiedBadgeColor | null;
   activeTab: TabId;
   activeEmailAddress: string | null;
   walletBalance?: number;
@@ -41,6 +43,7 @@ export function CornerDrawer({
   isAuthenticated,
   userEmail,
   userName,
+  badgeColor,
   activeTab,
   activeEmailAddress,
   walletBalance = 0,
@@ -114,9 +117,12 @@ export function CornerDrawer({
             <div className="rounded-2xl border border-[#D4AF37]/35 bg-[#FAF7F0] p-3.5 space-y-2.5 dark:bg-[#0B0A07]">
               {(userName || userEmail) && (
                 <div className="border-b border-[#D4AF37]/15 pb-2">
-                  <p className="text-xs font-extrabold text-[#1A160D] truncate dark:text-[#FAF6EC]">
-                    {userName || 'VeriBox Member'}
-                  </p>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <p className="text-xs font-extrabold text-[#1A160D] truncate dark:text-[#FAF6EC]">
+                      {userName || 'VeriBox Member'}
+                    </p>
+                    {badgeColor && <VerifiedBadge size="sm" color={badgeColor} />}
+                  </div>
                   {userEmail && (
                     <p className="font-mono text-[11px] text-[#6E6552] truncate dark:text-[#A89F8C]">
                       {userEmail}

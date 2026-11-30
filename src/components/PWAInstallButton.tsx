@@ -278,3 +278,114 @@ export function AndroidInstallBanner() {
     </div>
   );
 }
+
+const AUTO_INSTALL_KEY = 'veribox_auto_install_modal_seen_at';
+
+export function AndroidAutoInstallModal() {
+  const {
+    isInstallable,
+    isInstalled,
+    isAndroid,
+    isInAppOrCustomTab,
+    install,
+  } = usePWAInstall();
+
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (isInstalled) return;
+    if (!isAndroid && !isInstallable) return;
+
+    try {
+      const lastSeen = Number(localStorage.getItem(AUTO_INSTALL_KEY) || '0');
+      if (lastSeen > 0 && Date.now() - lastSeen < 24 * 3600_000) {
+        return;
+      }
+    } catch {
+      // ignore
+    }
+
+    const timer = window.setTimeout(() => {
+      setVisible(true);
+    }, 1200);
+
+    return () => window.clearTimeout(timer);
+  }, [isInstalled, isAndroid, isInstallable]);
+
+  const handleDismiss = () => {
+    setVisible(false);
+    try {
+      localStorage.setItem(AUTO_INSTALL_KEY, String(Date.now()));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleInstallClick = async () => {
+    handleDismiss();
+    if (isInstallable) {
+      await install();
+    } else if (isInAppOrCustomTab) {
+      window.location.href = buildChromeIntentHref();
+    }
+  };
+
+  if (!visible || isInstalled) return null;
+
+  return (
+    <div
+      data-custom-backdrop="true"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm animate-in fade-in duration-300"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Install VeriBox App"
+    >
+      <div className="relative w-full max-w-sm rounded-[28px] border-2 border-[#D4AF37]/70 bg-gradient-to-b from-[#1C1810] via-[#12100B] to-[#0A0906] p-6 text-[#FAF6EC] shadow-[0_24px_80px_rgba(0,0,0,0.9)] text-center">
+        <button
+          type="button"
+          onClick={handleDismiss}
+          aria-label="Close install prompt"
+          className="absolute right-4 top-4 flex h-8 w-8 items-center justify-center rounded-full border border-[#D4AF37]/40 bg-white/10 text-[#FAF6EC] hover:bg-white/20 cursor-pointer"
+        >
+          <X className="h-4 w-4" />
+        </button>
+
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl border border-[#D4AF37] bg-[#14120D] shadow-[0_0_24px_rgba(212,175,55,0.4)]">
+          <img
+            src="/pwa-192x192.png"
+            alt="VeriBox Logo"
+            className="h-full w-full object-cover rounded-2xl"
+          />
+        </div>
+
+        <h3 className="mt-4 font-display text-xl font-black text-[#F5D77A] tracking-tight">
+          Install VeriBox App
+        </h3>
+        <p className="mt-2 text-xs leading-relaxed text-[#D5CCB8]">
+          {isInAppOrCustomTab
+            ? 'Open in Google Chrome to install VeriBox without top browser bars or URL headers.'
+            : 'Get the true full-screen mobile app on your Android device with instant code alerts and zero lagging.'}
+        </p>
+
+        <div className="mt-6 flex flex-col gap-2.5">
+          <button
+            type="button"
+            onClick={() => void handleInstallClick()}
+            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#FCE69B] via-[#E5BE5C] to-[#D4AF37] px-5 py-2.5 text-sm font-black text-[#0A0906] shadow-lg hover:brightness-105 active:scale-[0.99] cursor-pointer"
+          >
+            <Download className="h-4 w-4 stroke-[2.5]" />
+            <span>{isInAppOrCustomTab ? 'Open in Chrome to Install' : 'Install App Now'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDismiss}
+            className="flex min-h-[40px] w-full items-center justify-center rounded-xl text-xs font-bold text-[#A89F8C] hover:text-[#FAF6EC] cursor-pointer"
+          >
+            Continue in Browser
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+

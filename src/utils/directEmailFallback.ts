@@ -69,7 +69,10 @@ export interface IdentityTrustEvaluation {
   isSocialSafe: boolean;
 }
 
-export function evaluateIdentityTrust(username: string): IdentityTrustEvaluation {
+export function evaluateIdentityTrust(
+  username: string,
+  dnsTrust?: { allDnsConfigured?: boolean; verifiedCount?: number } | null
+): IdentityTrustEvaluation {
   const norm = normalizeCustomUsername(username);
   if (!norm || norm.length < 3) {
     return {

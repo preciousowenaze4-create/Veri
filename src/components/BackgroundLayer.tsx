@@ -19,6 +19,7 @@ interface BackgroundLayerProps {
   personalAllowed?: boolean;
   preference: BackgroundSourcePreference;
   isDark?: boolean;
+  blockOwnerBroadcast?: boolean;
   onResolvedBackgroundChange?: (resolved: ResolvedActiveBackground | null) => void;
   onGlobalSlotsBrokenChange?: (allBroken: boolean) => void;
   onMediaVisualReady?: () => void;
@@ -87,6 +88,7 @@ export function BackgroundLayer({
   personalAllowed = true,
   preference,
   isDark = true,
+  blockOwnerBroadcast = false,
   onResolvedBackgroundChange,
   onGlobalSlotsBrokenChange,
   onMediaVisualReady,
@@ -136,7 +138,8 @@ export function BackgroundLayer({
   );
 
   const ownerBroadcastActive = Boolean(
-    globalConfig?.enabled &&
+    !blockOwnerBroadcast &&
+      globalConfig?.enabled &&
       healthyGlobalSlots.length > 0 &&
       !personalReadyToShow
   );

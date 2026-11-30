@@ -23,6 +23,7 @@ import {
   Mail,
   MailPlus,
   MessageSquareText,
+  Minus,
   Moon,
   PauseCircle,
   Phone,
@@ -196,7 +197,7 @@ interface ProfileTabProps {
   onGrantUserCoins?: (payload: {
     email: string;
     amount: number;
-    mode: 'add' | 'set';
+    mode: 'add' | 'deduct' | 'set';
     note?: string;
   }) => Promise<{
     ok: boolean;
@@ -472,7 +473,7 @@ export function ProfileTab({
   const [adminTransferSearch, setAdminTransferSearch] = useState('');
   const [adminTransferFilter, setAdminTransferFilter] = useState<AdminTransferFilter>('all');
   const [dashEmail, setDashEmail] = useState('');
-  const [dashMode, setDashMode] = useState<'add' | 'set'>('add');
+  const [dashMode, setDashMode] = useState<'add' | 'deduct' | 'set'>('add');
   const [dashAmount, setDashAmount] = useState('');
   const [dashNote, setDashNote] = useState('');
   const [sendingDash, setSendingDash] = useState(false);
@@ -2210,12 +2211,12 @@ export function ProfileTab({
                       Dash User Coins &amp; Token Top-Up
                     </h2>
                     <p className="text-[11px] text-[#6E6552] dark:text-[#A89F8C]">
-                      Enter any registered email and amount to add coins or set their wallet balance immediately
+                      Enter any registered email and amount to add, minus (withdraw), or set their wallet balance immediately
                     </p>
                   </div>
                 </div>
 
-                <div className="inline-flex rounded-xl border border-[#D4AF37]/25 bg-[#FAF7F0] p-0.5 dark:bg-[#0B0A07]">
+                <div className="inline-flex flex-wrap rounded-xl border border-[#D4AF37]/25 bg-[#FAF7F0] p-0.5 dark:bg-[#0B0A07]">
                   <button
                     type="button"
                     onClick={() => {
@@ -2229,6 +2230,20 @@ export function ProfileTab({
                     }`}
                   >
                     Add (+₦)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDashMode('deduct');
+                      setDashFeedback(null);
+                    }}
+                    className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      dashMode === 'deduct'
+                        ? 'bg-rose-500 text-white'
+                        : 'text-[#6E6552] hover:text-[#1A160D] dark:text-[#D5CCB8]'
+                    }`}
+                  >
+                    Minus (-₦)
                   </button>
                   <button
                     type="button"
@@ -2263,7 +2278,7 @@ export function ProfileTab({
                   }
                   if (
                     !Number.isFinite(numericAmount) ||
-                    (dashMode === 'add' && numericAmount < 1) ||
+                    ((dashMode === 'add' || dashMode === 'deduct') && numericAmount < 1) ||
                     (dashMode === 'set' && numericAmount < 0)
                   ) {
                     setDashFeedback({
@@ -2271,7 +2286,9 @@ export function ProfileTab({
                       text:
                         dashMode === 'set'
                           ? 'Enter a valid balance of ₦0 or more.'
-                          : 'Enter an amount of at least ₦1.',
+                          : dashMode === 'deduct'
+                            ? 'Enter an amount to minus of at least ₦1.'
+                            : 'Enter an amount of at least ₦1.',
                     });
                     return;
                   }
@@ -2294,7 +2311,10 @@ export function ProfileTab({
                           : `₦${numericAmount.toLocaleString()}`;
                       setDashFeedback({
                         type: 'success',
-                        text: `Updated ${res.email || cleanEmail}: ${prevTxt}${nextTxt} (synced immediately)`,
+                        text:
+                          dashMode === 'deduct'
+                            ? `Minused coins from ${res.email || cleanEmail}: ${prevTxt}${nextTxt} (withdrawn immediately)`
+                            : `Updated ${res.email || cleanEmail}: ${prevTxt}${nextTxt} (synced immediately)`,
                       });
                       setDashAmount('');
                       setDashNote('');
@@ -2329,7 +2349,7 @@ export function ProfileTab({
 
                   <div className="relative">
                     <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 font-mono text-xs font-bold text-[#8A7F6A]">
-                      ₦
+                      {dashMode === 'deduct' ? '-₦' : '₦'}
                     </span>
                     <input
                       type="number"
@@ -2340,9 +2360,13 @@ export function ProfileTab({
                       value={dashAmount}
                       onChange={(e) => setDashAmount(e.target.value)}
                       placeholder={
-                        dashMode === 'set' ? 'Exact balance (e.g. 500)' : 'Coins to send (e.g. 500)'
+                        dashMode === 'set'
+                          ? 'Exact balance (e.g. 500)'
+                          : dashMode === 'deduct'
+                            ? 'Coins to minus (e.g. 500)'
+                            : 'Coins to send (e.g. 500)'
                       }
-                      className="h-10 w-full rounded-xl border border-[#D4AF37]/30 bg-[#FAF7F0] pl-7 pr-3 font-mono text-xs font-bold tabular-nums text-[#1A160D] placeholder:text-[#8A7F6A] focus:border-[#D4AF37] focus:outline-none dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
+                      className="h-10 w-full rounded-xl border border-[#D4AF37]/30 bg-[#FAF7F0] pl-8 pr-3 font-mono text-xs font-bold tabular-nums text-[#1A160D] placeholder:text-[#8A7F6A] focus:border-[#D4AF37] focus:outline-none dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
                     />
                   </div>
                 </div>
@@ -2355,7 +2379,7 @@ export function ProfileTab({
                       onClick={() => setDashAmount(String(preset))}
                       className="rounded-lg border border-[#D4AF37]/25 bg-[#FAF7F0] px-2.5 py-1 font-mono text-[11px] font-bold tabular-nums text-[#8A6208] hover:bg-[#D4AF37]/15 whitespace-nowrap shrink-0 cursor-pointer dark:bg-[#0B0A07] dark:text-[#F5D77A]"
                     >
-                      ₦{preset.toLocaleString()}
+                      {dashMode === 'deduct' ? '-' : ''}₦{preset.toLocaleString()}
                     </button>
                   ))}
                   <input
@@ -2363,20 +2387,40 @@ export function ProfileTab({
                     maxLength={140}
                     value={dashNote}
                     onChange={(e) => setDashNote(e.target.value)}
-                    placeholder="Optional note (e.g. Bonus coins)"
+                    placeholder={
+                      dashMode === 'deduct'
+                        ? 'Optional note (e.g. Withdrawal / adjustment)'
+                        : 'Optional note (e.g. Bonus coins)'
+                    }
                     className="h-8 min-w-[160px] flex-1 rounded-lg border border-[#D4AF37]/20 bg-[#FAF7F0] px-2.5 text-[11px] text-[#1A160D] placeholder:text-[#8A7F6A] focus:border-[#D4AF37] focus:outline-none dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
                   />
                   <button
                     type="submit"
                     disabled={sendingDash}
-                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-[#D4AF37] px-4 py-1.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+                    className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-black disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer ${
+                      dashMode === 'deduct'
+                        ? 'bg-rose-500 text-white hover:bg-rose-600'
+                        : 'bg-[#D4AF37] text-[#0A0906] hover:bg-[#E5C150]'
+                    }`}
                   >
                     {sendingDash ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : dashMode === 'deduct' ? (
+                      <Minus className="h-3.5 w-3.5" />
                     ) : (
                       <Send className="h-3.5 w-3.5" />
                     )}
-                    <span>{sendingDash ? 'Sending...' : dashMode === 'set' ? 'Update Balance' : 'Send Coins'}</span>
+                    <span>
+                      {sendingDash
+                        ? dashMode === 'deduct'
+                          ? 'Withdrawing...'
+                          : 'Sending...'
+                        : dashMode === 'set'
+                          ? 'Update Balance'
+                          : dashMode === 'deduct'
+                            ? 'Minus Coins'
+                            : 'Send Coins'}
+                    </span>
                   </button>
                 </div>
 

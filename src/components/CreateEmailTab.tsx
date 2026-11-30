@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   Info,
+  KeyRound,
   Loader2,
   Lock,
   Mail,
@@ -55,6 +56,8 @@ interface CreateEmailTabProps {
 type BrowserScreen =
   | 'signin'
   | 'signin-password'
+  | 'forgot-pin'
+  | 'forgot-reset'
   | 'name'
   | 'birthdate'
   | 'choose'
@@ -123,6 +126,20 @@ export function CreateEmailTab({
   const [recoveryPassword, setRecoveryPassword] = useState('');
   const [showRecoveryPassword, setShowRecoveryPassword] = useState(false);
   const [verifyingLogin, setVerifyingLogin] = useState(false);
+
+  // Forgot Password (4-digit Resend PIN -> Reset Password -> Auto Sign In)
+  const [forgotSendingPin, setForgotSendingPin] = useState(false);
+  const [forgotChallengeId, setForgotChallengeId] = useState('');
+  const [forgotMaskedEmail, setForgotMaskedEmail] = useState('');
+  const [forgotPin, setForgotPin] = useState('');
+  const [forgotCooldown, setForgotCooldown] = useState(0);
+  const [forgotVerifyingPin, setForgotVerifyingPin] = useState(false);
+  const [forgotResetToken, setForgotResetToken] = useState('');
+  const [newResetPassword, setNewResetPassword] = useState('');
+  const [confirmResetPassword, setConfirmResetPassword] = useState('');
+  const [showNewResetPassword, setShowNewResetPassword] = useState(false);
+  const [savingNewPassword, setSavingNewPassword] = useState(false);
+  const pinBoxRefs = useRef<Array<HTMLInputElement | null>>([null, null, null, null]);
 
   // Birthday & Profile
   const [birthMonth, setBirthMonth] = useState('December');
@@ -197,6 +214,34 @@ export function CreateEmailTab({
       balance: typeof data.balance === 'number' ? data.balance : null,
       supabasePersisted: Boolean(data.supabasePersisted),
     };
+  };
+
+  useEffect(() => {
+    if (forgotCooldown <= 0) return;
+    const timer = window.setTimeout(() => {
+      setForgotCooldown((c) => Math.max(0, c - 1));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [forgotCooldown]);
+
+  useEffect(() => {
+    if (inBrowser && screen === 'forgot-pin' && !isBrowserLoading) {
+      const t = window.setTimeout(() => {
+        pinBoxRefs.current[0]?.focus();
+      }, 60);
+      return () => window.clearTimeout(t);
+    }
+  }, [inBrowser, screen, isBrowserLoading]);
+
+  const getSupabaseBearerToken = async (): Promise<string | undefined> => {
+    const sbClient = getActiveSupabaseClient() || (await ensureSupabaseClient());
+    if (!sbClient) return undefined;
+    try {
+      const { data: sessionData } = await sbClient.auth.getSession();
+      return sessionData.session?.access_token;
+    } catch {
+      return undefined;
+    }
   };
 
   useEffect(() => {
@@ -465,6 +510,237 @@ export function CreateEmailTab({
     } finally {
       setVerifyingLogin(false);
       setIsBrowserLoading(false);
+      setTimeout(() => setBrowserProgress(0), 200);
+    }
+  };
+
+  // STEP 1C-FORGOT (1): Request 4-digit verification code via Resend
+  const handleStartForgotPassword = async (isResend = false) => {
+    const cleanAddr = recoveryEmail.trim().toLowerCase();
+    if (!cleanAddr || forgotSendingPin) return;
+    setError(null);
+    setForgotSendingPin(true);
+    setIsBrowserLoading(true);
+    setBrowserProgress(45);
+    setLoadingMessage(isResend ? 'Resending 4-digit code...' : 'Sending 4-digit verification code...');
+
+    try {
+      const sbToken = await getSupabaseBearerToken();
+      if (!sbToken) {
+        onRequireAuth?.('Sign in to your VeriBox account to receive a password reset code');
+        setError('Sign in to your VeriBox account first to reset this mailbox password.');
+        return;
+      }
+
+      const res = await fetch('/api/email/forgot-password/request', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sbToken}`,
+        },
+        body: JSON.stringify({ address: cleanAddr }),
+        signal: AbortSignal.timeout(12000),
+      });
+
+      const data = await parseJsonResponse<{
+        ok?: boolean;
+        challengeId?: string;
+        maskedEmail?: string;
+        cooldownSeconds?: number;
+        retryAfterSec?: number;
+        error?: string;
+      }>(res);
+
+      if (!res.ok || !data.ok || !data.challengeId) {
+        if (typeof data.retryAfterSec === 'number') {
+          setForgotCooldown(data.retryAfterSec);
+        }
+        setError(data.error || 'Could not send 4-digit reset code.');
+        return;
+      }
+
+      setForgotChallengeId(data.challengeId);
+      setForgotMaskedEmail(data.maskedEmail || '');
+      setForgotPin('');
+      setForgotResetToken('');
+      setForgotCooldown(data.cooldownSeconds || 25);
+      setBrowserProgress(100);
+      setScreen('forgot-pin');
+      onShowToast(
+        data.maskedEmail
+          ? `4-digit code sent to ${data.maskedEmail}`
+          : '4-digit verification code sent!'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send verification email.');
+    } finally {
+      setForgotSendingPin(false);
+      setIsBrowserLoading(false);
+      setLoadingMessage(null);
+      setTimeout(() => setBrowserProgress(0), 200);
+    }
+  };
+
+  // STEP 1C-FORGOT (2): Real-time auto-verify when all 4 digits are filled
+  const handleVerifyForgotPin = async (pinToVerify: string) => {
+    const cleanAddr = recoveryEmail.trim().toLowerCase();
+    if (!cleanAddr || !forgotChallengeId || !/^\d{4}$/.test(pinToVerify) || forgotVerifyingPin) {
+      return;
+    }
+
+    setError(null);
+    setForgotVerifyingPin(true);
+    setBrowserProgress(60);
+
+    try {
+      const sbToken = await getSupabaseBearerToken();
+      if (!sbToken) {
+        setError('Sign in to your VeriBox account first.');
+        return;
+      }
+
+      const res = await fetch('/api/email/forgot-password/verify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sbToken}`,
+        },
+        body: JSON.stringify({
+          address: cleanAddr,
+          challengeId: forgotChallengeId,
+          pin: pinToVerify,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      const data = await parseJsonResponse<{
+        ok?: boolean;
+        resetToken?: string;
+        attemptsRemaining?: number;
+        error?: string;
+      }>(res);
+
+      if (!res.ok || !data.ok || !data.resetToken) {
+        setForgotPin('');
+        setError(data.error || 'Incorrect 4-digit code. Check your email and try again.');
+        window.setTimeout(() => {
+          pinBoxRefs.current[0]?.focus();
+        }, 40);
+        return;
+      }
+
+      setForgotResetToken(data.resetToken);
+      setNewResetPassword('');
+      setConfirmResetPassword('');
+      setShowNewResetPassword(false);
+      setBrowserProgress(100);
+      onShowToast('4-digit code verified! Choose your new password.');
+      setScreen('forgot-reset');
+    } catch (err) {
+      setForgotPin('');
+      setError(err instanceof Error ? err.message : 'Could not verify 4-digit code.');
+    } finally {
+      setForgotVerifyingPin(false);
+      setTimeout(() => setBrowserProgress(0), 200);
+    }
+  };
+
+  const applyForgotPinDigits = (nextDigits: string) => {
+    const clean = nextDigits.replace(/\D/g, '').slice(0, 4);
+    setForgotPin(clean);
+    if (error) setError(null);
+    if (clean.length === 4 && !forgotVerifyingPin) {
+      void handleVerifyForgotPin(clean);
+    }
+  };
+
+  // STEP 1C-FORGOT (3): Save new password + automatically sign in to Home
+  const handleSubmitForgotReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingNewPassword) return;
+    setError(null);
+
+    const pass1 = newResetPassword.trim();
+    const pass2 = confirmResetPassword.trim();
+    if (pass1.length < 6) {
+      setError('New password must be at least 6 characters.');
+      return;
+    }
+    if (pass1 !== pass2) {
+      setError('Both passwords do not match. Enter the same password twice.');
+      return;
+    }
+
+    const cleanAddr = recoveryEmail.trim().toLowerCase();
+    setSavingNewPassword(true);
+    setIsBrowserLoading(true);
+    setBrowserProgress(55);
+    setLoadingMessage('Updating password & signing you in...');
+
+    try {
+      const sbToken = await getSupabaseBearerToken();
+      if (!sbToken) {
+        setError('Sign in to your VeriBox account first.');
+        return;
+      }
+
+      const res = await fetch('/api/email/forgot-password/reset', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sbToken}`,
+        },
+        body: JSON.stringify({
+          address: cleanAddr,
+          resetToken: forgotResetToken,
+          newPassword: pass1,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      const data = await parseJsonResponse<{
+        ok?: boolean;
+        token?: string;
+        id?: string;
+        address?: string;
+        provider?: TempEmailAccount['provider'];
+        domain?: string;
+        createdAt?: string;
+        accountMode?: AccountMode;
+        displayName?: string;
+        error?: string;
+      }>(res);
+
+      if (!res.ok || !data.ok || !data.token) {
+        setError(data.error || 'Could not reset password. Please try again.');
+        return;
+      }
+
+      const localMatch =
+        savedEmails.find((a) => a.address.toLowerCase() === cleanAddr) ||
+        deletedEmails.find((a) => a.address.toLowerCase() === cleanAddr) ||
+        null;
+
+      setBrowserProgress(100);
+      const restored: TempEmailAccount = {
+        id: data.id || localMatch?.id || data.token,
+        address: data.address || localMatch?.address || cleanAddr,
+        password: pass1,
+        token: data.token,
+        provider: 'veribox',
+        domain: data.domain || localMatch?.domain || activeDomain,
+        createdAt: data.createdAt || localMatch?.createdAt || new Date().toISOString(),
+        accountMode: data.accountMode || localMatch?.accountMode,
+        displayName: data.displayName || localMatch?.displayName,
+      };
+      onShowToast(`Password updated · Signed into ${restored.address}`);
+      onSelectExisting(restored);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not update mailbox password.');
+    } finally {
+      setSavingNewPassword(false);
+      setIsBrowserLoading(false);
+      setLoadingMessage(null);
       setTimeout(() => setBrowserProgress(0), 200);
     }
   };
@@ -827,15 +1103,19 @@ export function CreateEmailTab({
       ? `https://mail.${activeDomain}/v3/signin/identifier`
       : screen === 'signin-password'
         ? `https://mail.${activeDomain}/v3/signin/challenge/pwd`
-        : screen === 'name'
-          ? `https://mail.${activeDomain}/v3/signup/name`
-          : screen === 'birthdate'
-            ? `https://mail.${activeDomain}/v3/signup/basicinfo`
-            : screen === 'choose'
-              ? `https://mail.${activeDomain}/v3/signup/webaddress`
-              : screen === 'password'
-                ? `https://mail.${activeDomain}/v3/signup/passwd`
-                : `https://mail.${activeDomain}/v3/signup/privacyterms`;
+        : screen === 'forgot-pin'
+          ? `https://mail.${activeDomain}/v3/signin/recovery/code`
+          : screen === 'forgot-reset'
+            ? `https://mail.${activeDomain}/v3/signin/recovery/reset`
+            : screen === 'name'
+              ? `https://mail.${activeDomain}/v3/signup/name`
+              : screen === 'birthdate'
+                ? `https://mail.${activeDomain}/v3/signup/basicinfo`
+                : screen === 'choose'
+                  ? `https://mail.${activeDomain}/v3/signup/webaddress`
+                  : screen === 'password'
+                    ? `https://mail.${activeDomain}/v3/signup/passwd`
+                    : `https://mail.${activeDomain}/v3/signup/privacyterms`;
 
   // 1. INITIAL TRIGGER CARD
   if (!inBrowser) {
@@ -1183,22 +1463,33 @@ export function CreateEmailTab({
                     </button>
                   </div>
 
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[#6E6552] dark:text-[#A89F8C]">
-                    <input
-                      type="checkbox"
-                      checked={showRecoveryPassword}
-                      onChange={(e) => setShowRecoveryPassword(e.target.checked)}
-                      className="h-4 w-4 rounded border-[#D4AF37]/40 accent-[#D4AF37]"
-                    />
-                    <span>Show password</span>
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[#6E6552] dark:text-[#A89F8C]">
+                      <input
+                        type="checkbox"
+                        checked={showRecoveryPassword}
+                        onChange={(e) => setShowRecoveryPassword(e.target.checked)}
+                        className="h-4 w-4 rounded border-[#D4AF37]/40 accent-[#D4AF37]"
+                      />
+                      <span>Show password</span>
+                    </label>
+
+                    <button
+                      type="button"
+                      disabled={verifyingLogin || forgotSendingPin}
+                      onClick={() => void handleStartForgotPassword(false)}
+                      className="text-xs font-extrabold text-[#8A6208] hover:underline disabled:opacity-50 cursor-pointer dark:text-[#F5D77A]"
+                    >
+                      {forgotSendingPin ? 'Sending code...' : 'Forgot password?'}
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between pt-5">
                   <button
                     type="button"
                     onClick={() => navigateBrowserTo('signin', 240)}
-                    disabled={verifyingLogin}
+                    disabled={verifyingLogin || forgotSendingPin}
                     className="inline-flex min-h-[42px] items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold text-[#7B6F57] hover:bg-[#D4AF37]/10 dark:text-[#A89F8C]"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
@@ -1206,7 +1497,7 @@ export function CreateEmailTab({
                   </button>
                   <button
                     type="submit"
-                    disabled={verifyingLogin || !recoveryPassword.trim()}
+                    disabled={verifyingLogin || forgotSendingPin || !recoveryPassword.trim()}
                     className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-[#D4AF37] px-7 py-2.5 text-xs font-extrabold text-[#0A0906] shadow-md hover:bg-[#E5C150] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                   >
                     {verifyingLogin ? (
@@ -1217,6 +1508,233 @@ export function CreateEmailTab({
                     ) : (
                       <>
                         <span>Sign In</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* SCREEN 1B-FORGOT (1): ENTER 4-DIGIT CODE SENT VIA RESEND (AUTO-VERIFIES ON 4TH DIGIT) */}
+            {!loadingMessage && screen === 'forgot-pin' && (
+              <div className="mt-6 space-y-5">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 rounded-full border border-[#D4AF37]/35 bg-[#D4AF37]/10 px-2.5 py-0.5 text-[10px] font-extrabold text-[#8A6208] dark:text-[#F5D77A]">
+                    <KeyRound className="h-3 w-3" />
+                    <span>4-Digit Recovery Code</span>
+                  </div>
+                  <h2 className="mt-2 font-display text-2xl font-black tracking-tight text-[#1A160D] dark:text-[#FAF6EC]">
+                    Enter verification code
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed text-[#6E6552] dark:text-[#A89F8C]">
+                    We sent a 4-digit code to{' '}
+                    <span className="font-mono font-bold text-[#1A160D] dark:text-[#F5D77A]">
+                      {forgotMaskedEmail || 'your account email'}
+                    </span>{' '}
+                    for <span className="font-mono font-semibold">{recoveryEmail}</span>.
+                  </p>
+                </div>
+
+                {/* 4-Digit Auto-Submitting Code Boxes */}
+                <div className="space-y-3 pt-1">
+                  <div className="grid grid-cols-4 gap-3 max-w-[260px] mx-auto">
+                    {[0, 1, 2, 3].map((idx) => (
+                      <input
+                        key={idx}
+                        ref={(el) => {
+                          pinBoxRefs.current[idx] = el;
+                        }}
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                        maxLength={4}
+                        disabled={forgotVerifyingPin || forgotSendingPin}
+                        value={forgotPin[idx] || ''}
+                        onChange={(e) => {
+                          const typed = e.target.value.replace(/\D/g, '');
+                          if (typed.length > 1) {
+                            applyForgotPinDigits(typed);
+                            const nextFocus = Math.min(3, typed.length - 1);
+                            pinBoxRefs.current[nextFocus]?.focus();
+                            return;
+                          }
+                          const chars = [0, 1, 2, 3].map((i) => forgotPin[i] || '');
+                          chars[idx] = typed;
+                          const joined = chars.join('');
+                          applyForgotPinDigits(joined);
+                          if (typed && idx < 3) {
+                            pinBoxRefs.current[idx + 1]?.focus();
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Backspace' && !forgotPin[idx] && idx > 0) {
+                            e.preventDefault();
+                            const chars = [0, 1, 2, 3].map((i) => forgotPin[i] || '');
+                            chars[idx - 1] = '';
+                            setForgotPin(chars.join(''));
+                            if (error) setError(null);
+                            pinBoxRefs.current[idx - 1]?.focus();
+                          }
+                        }}
+                        onPaste={(e) => {
+                          e.preventDefault();
+                          const pasted = e.clipboardData
+                            .getData('text')
+                            .replace(/\D/g, '')
+                            .slice(0, 4);
+                          if (!pasted) return;
+                          applyForgotPinDigits(pasted);
+                          pinBoxRefs.current[Math.min(3, pasted.length - 1)]?.focus();
+                        }}
+                        aria-label={`Verification digit ${idx + 1}`}
+                        className="h-14 w-full rounded-2xl border-2 border-[#D4AF37]/40 bg-[#FAF7F0] text-center font-mono text-2xl font-black text-[#1A160D] focus:border-[#D4AF37] focus:outline-none focus:ring-2 focus:ring-[#D4AF37]/30 disabled:opacity-60 dark:bg-[#0A0906] dark:text-[#F5D77A]"
+                      />
+                    ))}
+                  </div>
+
+                  <p className="text-center text-[11px] font-medium text-[#8A7F6A] dark:text-[#A89F8C]">
+                    {forgotVerifyingPin ? (
+                      <span className="inline-flex items-center gap-1.5 font-bold text-[#8A6208] dark:text-[#F5D77A]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Checking 4-digit code...</span>
+                      </span>
+                    ) : (
+                      'Type the 4-digit code — verifies automatically as soon as the 4th digit is entered'
+                    )}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between pt-4">
+                  <button
+                    type="button"
+                    onClick={() => navigateBrowserTo('signin-password', 220)}
+                    disabled={forgotVerifyingPin || forgotSendingPin}
+                    className="inline-flex min-h-[42px] items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold text-[#7B6F57] hover:bg-[#D4AF37]/10 cursor-pointer dark:text-[#A89F8C]"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>Back</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={forgotCooldown > 0 || forgotSendingPin || forgotVerifyingPin}
+                    onClick={() => void handleStartForgotPassword(true)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-4 py-1.5 text-xs font-extrabold text-[#8A6208] hover:bg-[#D4AF37]/20 disabled:opacity-50 cursor-pointer dark:text-[#F5D77A]"
+                  >
+                    <RotateCw className={`h-3.5 w-3.5 ${forgotSendingPin ? 'animate-spin' : ''}`} />
+                    <span>
+                      {forgotCooldown > 0
+                        ? `Resend code in ${forgotCooldown}s`
+                        : 'Resend 4-digit code'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* SCREEN 1B-FORGOT (2): RESET PASSWORD (FIRST PASSWORD + CONFIRM PASSWORD -> AUTO SIGN IN) */}
+            {!loadingMessage && screen === 'forgot-reset' && (
+              <form onSubmit={handleSubmitForgotReset} className="mt-6 space-y-4">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300">
+                    <Check className="h-3 w-3 stroke-[3]" />
+                    <span>Code Verified</span>
+                  </div>
+                  <h2 className="mt-2 font-display text-2xl font-black tracking-tight text-[#1A160D] dark:text-[#FAF6EC]">
+                    Create new password
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#6E6552] dark:text-[#A89F8C]">
+                    Set a new password for{' '}
+                    <span className="font-mono font-bold text-[#1A160D] dark:text-[#F5D77A]">
+                      {recoveryEmail}
+                    </span>{' '}
+                    and sign straight into your inbox
+                  </p>
+                </div>
+
+                <div className="space-y-3 pt-1">
+                  <div className="relative">
+                    <input
+                      type={showNewResetPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      autoFocus
+                      value={newResetPassword}
+                      onChange={(e) => {
+                        setNewResetPassword(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      placeholder="New password (min 6 characters)"
+                      className="h-12 w-full rounded-xl border border-[#D4AF37]/35 bg-[#FAF7F0] pl-4 pr-11 text-sm font-semibold text-[#1A160D] placeholder:text-[#8A7F6A] focus:border-[#D4AF37] focus:outline-none dark:bg-[#0A0906] dark:text-[#FAF6EC]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewResetPassword((prev) => !prev)}
+                      aria-label={showNewResetPassword ? 'Hide passwords' : 'Show passwords'}
+                      className="absolute right-2 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#A89F8C]"
+                    >
+                      {showNewResetPassword ? (
+                        <EyeOff className="h-4 w-4" />
+                      ) : (
+                        <Eye className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+
+                  <input
+                    type={showNewResetPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={confirmResetPassword}
+                    onChange={(e) => {
+                      setConfirmResetPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    placeholder="Confirm new password"
+                    className="h-12 w-full rounded-xl border border-[#D4AF37]/35 bg-[#FAF7F0] px-4 text-sm font-semibold text-[#1A160D] placeholder:text-[#8A7F6A] focus:border-[#D4AF37] focus:outline-none dark:bg-[#0A0906] dark:text-[#FAF6EC]"
+                  />
+
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[#6E6552] dark:text-[#A89F8C]">
+                    <input
+                      type="checkbox"
+                      checked={showNewResetPassword}
+                      onChange={(e) => setShowNewResetPassword(e.target.checked)}
+                      className="h-4 w-4 rounded border-[#D4AF37]/40 accent-[#D4AF37]"
+                    />
+                    <span>Show passwords</span>
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-between pt-4">
+                  <button
+                    type="button"
+                    onClick={() => navigateBrowserTo('signin-password', 220)}
+                    disabled={savingNewPassword}
+                    className="inline-flex min-h-[42px] items-center gap-1 rounded-xl px-3 py-2 text-xs font-bold text-[#7B6F57] hover:bg-[#D4AF37]/10 cursor-pointer dark:text-[#A89F8C]"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>Cancel</span>
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={
+                      savingNewPassword ||
+                      newResetPassword.trim().length < 6 ||
+                      confirmResetPassword.trim().length < 6
+                    }
+                    className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-full bg-[#D4AF37] px-7 py-2.5 text-xs font-extrabold text-[#0A0906] shadow-md hover:bg-[#E5C150] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {savingNewPassword ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <span>Saving...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Confirm &amp; Sign In</span>
                         <ArrowRight className="h-3.5 w-3.5" />
                       </>
                     )}

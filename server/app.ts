@@ -7164,6 +7164,440 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     }
   });
 
+  interface MailboxResetChallenge {
+    challengeId: string;
+    address: string;
+    ownerUserId: string;
+    destinationEmail: string;
+    pinHash: string;
+    pinSalt: string;
+    attempts: number;
+    maxAttempts: number;
+    expiresAtMs: number;
+    createdAtMs: number;
+    verified: boolean;
+    resetTokenHash?: string;
+    resetTokenExpiresAtMs?: number;
+  }
+
+  const mailboxResetChallenges = new Map<string, MailboxResetChallenge>();
+  const mailboxResetCooldowns = new Map<string, number>();
+
+  function maskResetDestinationEmail(email: string): string {
+    const clean = email.trim();
+    const atIdx = clean.indexOf('@');
+    if (atIdx <= 0) return clean;
+    const local = clean.slice(0, atIdx);
+    const domain = clean.slice(atIdx);
+    if (local.length <= 2) return `${local[0] || '*'}*${domain}`;
+    return `${local.slice(0, 2)}${'*'.repeat(Math.min(5, Math.max(2, local.length - 3)))}${local.slice(-1)}${domain}`;
+  }
+
+  function signMailboxResetToken(payloadObj: {
+    cid: string;
+    addr: string;
+    uid: string;
+    nonce: string;
+    exp: number;
+  }): string {
+    const payload = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', getMailboxSigningSecret())
+      .update(`mbrst:${payload}`)
+      .digest('hex')
+      .slice(0, 32);
+    return `${payload}.${sig}`;
+  }
+
+  function verifyMailboxResetTokenSignature(
+    token: string
+  ): { cid: string; addr: string; uid: string; nonce: string; exp: number } | null {
+    try {
+      const parts = token.split('.');
+      if (parts.length !== 2) return null;
+      const [payload, sig] = parts;
+      if (!payload || !sig) return null;
+      const expectedSig = crypto
+        .createHmac('sha256', getMailboxSigningSecret())
+        .update(`mbrst:${payload}`)
+        .digest('hex')
+        .slice(0, 32);
+      const a = Buffer.from(sig, 'utf8');
+      const b = Buffer.from(expectedSig, 'utf8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+      const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+        cid?: string;
+        addr?: string;
+        uid?: string;
+        nonce?: string;
+        exp?: number;
+      };
+      if (
+        !decoded.cid ||
+        !decoded.addr ||
+        !decoded.uid ||
+        !decoded.nonce ||
+        typeof decoded.exp !== 'number' ||
+        Date.now() > decoded.exp
+      ) {
+        return null;
+      }
+      return {
+        cid: decoded.cid,
+        addr: decoded.addr,
+        uid: decoded.uid,
+        nonce: decoded.nonce,
+        exp: decoded.exp,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function pruneExpiredMailboxResetChallenges(): void {
+    const now = Date.now();
+    for (const [id, ch] of mailboxResetChallenges.entries()) {
+      const limit = ch.verified ? ch.resetTokenExpiresAtMs || ch.expiresAtMs : ch.expiresAtMs;
+      if (now > limit) {
+        mailboxResetChallenges.delete(id);
+      }
+    }
+  }
+
+  app.post('/api/email/forgot-password/request', async (req, res) => {
+    try {
+      const modCheck = await assertCallerNotModerated(req, res);
+      if (!modCheck) return;
+      const caller = await getVerifiedSupabaseBearerUser(req);
+      if (!caller || !caller.id) {
+        res.status(401).json({
+          error: 'Sign in to your VeriBox account first to reset a mailbox password.',
+        });
+        return;
+      }
+
+      const rawAddress =
+        typeof req.body?.address === 'string' ? req.body.address.trim().toLowerCase() : '';
+      if (
+        !rawAddress ||
+        !/^[a-z0-9._-]+@[a-z0-9.-]+$/i.test(rawAddress) ||
+        !rawAddress.endsWith(`@${CUSTOM_EMAIL_DOMAIN}`)
+      ) {
+        res.status(400).json({ error: `Enter a valid @${CUSTOM_EMAIL_DOMAIN} address.` });
+        return;
+      }
+
+      const reg = await findMailboxRecord(rawAddress);
+      if (!reg) {
+        res.status(404).json({ error: `No @${CUSTOM_EMAIL_DOMAIN} mailbox found for ${rawAddress}.` });
+        return;
+      }
+
+      if (reg.ownerUserId && reg.ownerUserId !== 'default-wallet' && reg.ownerUserId !== caller.id) {
+        res.status(403).json({
+          error: 'This mailbox belongs to a different VeriBox account. Sign in with the account that created it.',
+        });
+        return;
+      }
+
+      const now = Date.now();
+      const cooldownKey = `${caller.id}:${rawAddress}`;
+      const nextAllowedMs = mailboxResetCooldowns.get(cooldownKey) || 0;
+      if (now < nextAllowedMs) {
+        const waitSec = Math.max(1, Math.ceil((nextAllowedMs - now) / 1000));
+        res.status(429).json({
+          error: `Please wait ${waitSec}s before requesting another 4-digit code.`,
+          retryAfterSec: waitSec,
+        });
+        return;
+      }
+
+      let destinationEmail = (caller.email || '').trim().toLowerCase();
+      const sb = getSupabaseServerClient();
+      if (reg.ownerUserId && reg.ownerUserId !== 'default-wallet' && sb) {
+        try {
+          const { data: ownerData } = await sb.auth.admin.getUserById(reg.ownerUserId);
+          if (ownerData?.user?.email) {
+            destinationEmail = ownerData.user.email.trim().toLowerCase();
+          }
+        } catch {
+          // fallback to verified caller.email
+        }
+      }
+
+      if (!destinationEmail || !destinationEmail.includes('@')) {
+        res.status(400).json({
+          error: 'No verified recovery email is attached to your VeriBox account.',
+        });
+        return;
+      }
+
+      const resendApiKey = getResendApiKey();
+      if (!resendApiKey) {
+        res.status(503).json({
+          error: 'RESEND_API_KEY is not configured on the backend server.',
+        });
+        return;
+      }
+
+      const pin = String(crypto.randomInt(1000, 10000));
+      const { salt: pinSalt, hash: pinHash } = hashEmailPassword(pin);
+      const challengeId = `mbr_${Date.now().toString(36)}_${crypto.randomBytes(8).toString('hex')}`;
+
+      const resend = new Resend(resendApiKey);
+      const fromSender = `VeriBox Security <security@${CUSTOM_EMAIL_DOMAIN}>`;
+      const htmlBody = `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; background: #14120D; color: #FAF6EC; border: 1px solid #D4AF37; border-radius: 16px; padding: 28px;">
+          <p style="margin: 0 0 8px; font-size: 12px; font-weight: 700; color: #D4AF37; letter-spacing: 0.06em;">VERIBOX MAIL SECURITY</p>
+          <h2 style="margin: 0 0 12px; color: #F5D77A; font-size: 20px;">Password Reset Verification Code</h2>
+          <p style="margin: 0 0 18px; font-size: 14px; line-height: 1.6; color: #EAE2CF;">
+            Use this 4-digit verification code to reset the password for <strong style="color: #FFFFFF;">${rawAddress}</strong>:
+          </p>
+          <div style="background: #0A0906; border: 1.5px solid #D4AF37; border-radius: 12px; padding: 18px; text-align: center; margin: 0 0 18px;">
+            <span style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 36px; font-weight: 900; letter-spacing: 0.32em; color: #FFE074;">${pin}</span>
+          </div>
+          <p style="margin: 0; font-size: 12px; line-height: 1.6; color: #A89F8C;">
+            This 4-digit code expires in 10 minutes. If you did not request a password reset for ${rawAddress}, you can safely ignore this message.
+          </p>
+        </div>
+      `;
+
+      const sendRes = await resend.emails.send({
+        from: fromSender,
+        to: [destinationEmail],
+        subject: `${pin} is your VeriBox reset code for ${rawAddress}`,
+        text: `VeriBox Mail Security\n\nUse this 4-digit code to reset the password for ${rawAddress}:\n\n${pin}\n\nThis code expires in 10 minutes.`,
+        html: htmlBody,
+      });
+
+      if (sendRes.error || !sendRes.data?.id) {
+        const errMsg = sendRes.error?.message || 'Resend rejected the password reset email.';
+        recordAppError({
+          source: 'webhook',
+          severity: 'error',
+          code: 'MAILBOX_RESET_EMAIL_ERR',
+          message: `Forgot password email failed (${rawAddress} -> ${destinationEmail}): ${errMsg}`,
+        });
+        res.status(502).json({ ok: false, error: errMsg });
+        return;
+      }
+
+      pruneExpiredMailboxResetChallenges();
+      for (const [id, existing] of mailboxResetChallenges.entries()) {
+        if (existing.address === rawAddress && existing.ownerUserId === caller.id) {
+          mailboxResetChallenges.delete(id);
+        }
+      }
+
+      mailboxResetChallenges.set(challengeId, {
+        challengeId,
+        address: rawAddress,
+        ownerUserId: caller.id,
+        destinationEmail,
+        pinHash,
+        pinSalt,
+        attempts: 0,
+        maxAttempts: 5,
+        expiresAtMs: now + 10 * 60_000,
+        createdAtMs: now,
+        verified: false,
+      });
+      mailboxResetCooldowns.set(cooldownKey, now + 25_000);
+
+      res.json({
+        ok: true,
+        challengeId,
+        maskedEmail: maskResetDestinationEmail(destinationEmail),
+        expiresInSeconds: 600,
+        cooldownSeconds: 25,
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Could not send reset verification code.',
+      });
+    }
+  });
+
+  app.post('/api/email/forgot-password/verify', async (req, res) => {
+    try {
+      const caller = await getVerifiedSupabaseBearerUser(req);
+      if (!caller || !caller.id) {
+        res.status(401).json({ ok: false, error: 'Sign in to your VeriBox account first.' });
+        return;
+      }
+
+      const rawAddress =
+        typeof req.body?.address === 'string' ? req.body.address.trim().toLowerCase() : '';
+      const challengeId =
+        typeof req.body?.challengeId === 'string' ? req.body.challengeId.trim() : '';
+      const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+
+      if (!rawAddress || !challengeId || !/^\d{4}$/.test(pin)) {
+        res.status(400).json({ ok: false, error: 'Enter the exact 4-digit verification code.' });
+        return;
+      }
+
+      pruneExpiredMailboxResetChallenges();
+      const challenge = mailboxResetChallenges.get(challengeId);
+      if (!challenge || challenge.address !== rawAddress || challenge.ownerUserId !== caller.id) {
+        res.status(404).json({
+          ok: false,
+          error: 'Verification session expired or not found. Tap Resend Code to get a new 4-digit PIN.',
+        });
+        return;
+      }
+
+      if (Date.now() > challenge.expiresAtMs) {
+        mailboxResetChallenges.delete(challengeId);
+        res.status(410).json({
+          ok: false,
+          error: 'This 4-digit code has expired. Tap Resend Code to get a fresh one.',
+        });
+        return;
+      }
+
+      if (challenge.attempts >= challenge.maxAttempts) {
+        mailboxResetChallenges.delete(challengeId);
+        res.status(429).json({
+          ok: false,
+          error: 'Too many wrong attempts. Tap Resend Code to get a new 4-digit code.',
+        });
+        return;
+      }
+
+      const { hash: enteredHash } = hashEmailPassword(pin, challenge.pinSalt);
+      const a = Buffer.from(enteredHash, 'hex');
+      const b = Buffer.from(challenge.pinHash, 'hex');
+      const isMatch = a.length === b.length && crypto.timingSafeEqual(a, b);
+
+      if (!isMatch) {
+        challenge.attempts += 1;
+        const remaining = challenge.maxAttempts - challenge.attempts;
+        if (remaining <= 0) {
+          mailboxResetChallenges.delete(challengeId);
+          res.status(429).json({
+            ok: false,
+            error: 'Too many incorrect codes. Tap Resend Code to request a new 4-digit PIN.',
+            attemptsRemaining: 0,
+          });
+          return;
+        }
+        res.status(401).json({
+          ok: false,
+          error: `Incorrect 4-digit code. ${remaining} ${remaining === 1 ? 'attempt' : 'attempts'} left.`,
+          attemptsRemaining: remaining,
+        });
+        return;
+      }
+
+      const resetNonce = crypto.randomBytes(24).toString('hex');
+      const resetExp = Date.now() + 10 * 60_000;
+      const resetToken = signMailboxResetToken({
+        cid: challengeId,
+        addr: rawAddress,
+        uid: caller.id,
+        nonce: resetNonce,
+        exp: resetExp,
+      });
+
+      challenge.verified = true;
+      challenge.resetTokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
+      challenge.resetTokenExpiresAtMs = resetExp;
+
+      res.json({ ok: true, resetToken });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Verification failed.',
+      });
+    }
+  });
+
+  app.post('/api/email/forgot-password/reset', async (req, res) => {
+    try {
+      const caller = await getVerifiedSupabaseBearerUser(req);
+      if (!caller || !caller.id) {
+        res.status(401).json({ ok: false, error: 'Sign in to your VeriBox account first.' });
+        return;
+      }
+
+      const rawAddress =
+        typeof req.body?.address === 'string' ? req.body.address.trim().toLowerCase() : '';
+      const resetToken =
+        typeof req.body?.resetToken === 'string' ? req.body.resetToken.trim() : '';
+      const newPassword =
+        typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
+
+      if (!rawAddress || !resetToken) {
+        res.status(400).json({ ok: false, error: 'Reset session missing. Please verify your code again.' });
+        return;
+      }
+      if (newPassword.length < 6) {
+        res.status(400).json({ ok: false, error: 'New password must be at least 6 characters.' });
+        return;
+      }
+
+      const verifiedPayload = verifyMailboxResetTokenSignature(resetToken);
+      if (!verifiedPayload || verifiedPayload.addr !== rawAddress || verifiedPayload.uid !== caller.id) {
+        res.status(401).json({ ok: false, error: 'Invalid or expired reset verification token.' });
+        return;
+      }
+
+      const challenge = mailboxResetChallenges.get(verifiedPayload.cid);
+      const tokenHash = crypto.createHash('sha256').update(resetToken).digest('hex');
+      if (
+        !challenge ||
+        !challenge.verified ||
+        challenge.address !== rawAddress ||
+        challenge.ownerUserId !== caller.id ||
+        challenge.resetTokenHash !== tokenHash
+      ) {
+        res.status(401).json({ ok: false, error: 'This reset session was already used or expired.' });
+        return;
+      }
+
+      // Single-use consumption immediately before mutating password
+      mailboxResetChallenges.delete(verifiedPayload.cid);
+
+      const reg = await findMailboxRecord(rawAddress);
+      if (!reg) {
+        res.status(404).json({ error: `No @${CUSTOM_EMAIL_DOMAIN} mailbox found for ${rawAddress}.` });
+        return;
+      }
+      if (reg.ownerUserId && reg.ownerUserId !== 'default-wallet' && reg.ownerUserId !== caller.id) {
+        res.status(403).json({ ok: false, error: 'Unauthorized mailbox ownership mismatch.' });
+        return;
+      }
+
+      const { salt, hash } = hashEmailPassword(newPassword);
+      reg.salt = salt;
+      reg.passwordHash = hash;
+      reg.isDeleted = false;
+      if (!reg.ownerUserId || reg.ownerUserId === 'default-wallet') {
+        reg.ownerUserId = caller.id;
+      }
+      await saveMailboxRecord(reg);
+
+      res.json({
+        ok: true,
+        token: reg.token,
+        id: reg.id,
+        address: reg.address,
+        provider: 'veribox',
+        domain: reg.domain,
+        createdAt: reg.createdAt,
+        accountMode: reg.accountMode,
+        displayName: reg.displayName,
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Could not update mailbox password.',
+      });
+    }
+  });
+
   app.get('/api/email/list', async (req, res) => {
     const modCheck = await assertCallerNotModerated(req, res);
     if (!modCheck) return;
@@ -14685,7 +15119,8 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
     const targetEmail =
       typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    const mode: 'add' | 'set' = req.body?.mode === 'set' ? 'set' : 'add';
+    const mode: 'add' | 'deduct' | 'set' =
+      req.body?.mode === 'set' ? 'set' : req.body?.mode === 'deduct' ? 'deduct' : 'add';
     const rawAmount = Math.round(Number(req.body?.amount));
     const note =
       typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 140) : '';
@@ -14697,7 +15132,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
     if (
       !Number.isFinite(rawAmount) ||
-      (mode === 'add' && rawAmount < 1) ||
+      ((mode === 'add' || mode === 'deduct') && rawAmount < 1) ||
       (mode === 'set' && rawAmount < 0) ||
       rawAmount > 10000000
     ) {
@@ -14705,7 +15140,9 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         error:
           mode === 'set'
             ? 'Balance must be between ₦0 and ₦10,000,000.'
-            : 'Coin amount to dash must be between ₦1 and ₦10,000,000.',
+            : mode === 'deduct'
+              ? 'Amount to minus must be between ₦1 and ₦10,000,000.'
+              : 'Coin amount to dash must be between ₦1 and ₦10,000,000.',
       });
       return;
     }
@@ -14739,7 +15176,19 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         0,
         Number(walletRow?.balance ?? walletBalancesMap.get(targetUser.id) ?? 0)
       );
-      const newBalance = mode === 'set' ? rawAmount : previousBalance + rawAmount;
+      if (mode === 'deduct' && previousBalance <= 0) {
+        res.status(400).json({
+          error: `${targetUser.email} already has ₦0 wallet balance.`,
+        });
+        return;
+      }
+
+      const newBalance =
+        mode === 'set'
+          ? rawAmount
+          : mode === 'deduct'
+            ? Math.max(0, previousBalance - rawAmount)
+            : previousBalance + rawAmount;
       const delta = newBalance - previousBalance;
       const createdAt = new Date().toISOString();
       const reference = `dash-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
@@ -14773,7 +15222,9 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         note ||
         (mode === 'set'
           ? `Owner updated wallet balance to ₦${newBalance.toLocaleString()}`
-          : `Owner dashed ₦${rawAmount.toLocaleString()} coins`);
+          : mode === 'deduct'
+            ? `Owner withdrew ₦${txAmount.toLocaleString()} coins`
+            : `Owner dashed ₦${rawAmount.toLocaleString()} coins`);
 
       const ownerUser = await resolveRegisteredUserByEmail(sb, verified.email);
       const ownerSenderId = ownerUser?.id || null;

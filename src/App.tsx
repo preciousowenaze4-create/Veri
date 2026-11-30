@@ -1865,7 +1865,7 @@ export default function App() {
     async (payload: {
       email: string;
       amount: number;
-      mode: 'add' | 'set';
+      mode: 'add' | 'deduct' | 'set';
       note?: string;
     }): Promise<{
       ok: boolean;
@@ -1915,10 +1915,17 @@ export default function App() {
             )
           );
         }
+        const targetLabel = data.email || payload.email;
+        const deductedAmt = Math.max(
+          0,
+          (data.previousBalance ?? payload.amount) - (data.balance ?? 0)
+        );
         showToast(
           payload.mode === 'set'
-            ? `Updated ${data.email || payload.email} wallet to ₦${(data.balance ?? payload.amount).toLocaleString()}`
-            : `Dashed ₦${payload.amount.toLocaleString()} coins to ${data.email || payload.email}`
+            ? `Updated ${targetLabel} wallet to ₦${(data.balance ?? payload.amount).toLocaleString()}`
+            : payload.mode === 'deduct'
+              ? `Minused ₦${(deductedAmt || payload.amount).toLocaleString()} from ${targetLabel} (Balance: ₦${(data.balance ?? 0).toLocaleString()})`
+              : `Dashed ₦${payload.amount.toLocaleString()} coins to ${targetLabel}`
         );
         void fetchAdminUsers();
         void fetchAdminTransfers();

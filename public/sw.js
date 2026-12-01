@@ -1,4 +1,4 @@
-const CACHE_NAME = 'veribox-pwa-v7';
+const CACHE_NAME = 'veribox-pwa-v8';
 const BG_MEDIA_CACHE = 'veribox-global-bg-v1';
 const ASSETS_TO_CACHE = [
   '/',
@@ -10,6 +10,12 @@ const ASSETS_TO_CACHE = [
   '/icon.svg',
   '/manifest.json',
 ];
+
+const OFFLINE_CACHEABLE_API_PATHS = new Set([
+  '/api/background/global',
+  '/api/numbers/services',
+  '/api/numbers/lowest',
+]);
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -95,29 +101,38 @@ self.addEventListener('fetch', (event) => {
         } catch {
           // fall through to network
         }
-        return fetch(event.request);
+        return fetch(event.request).catch(() => Response.error());
       })()
     );
     return;
   }
 
-  // Network-first with saved offline fallback for owner global background config
-  if (url.pathname === '/api/background/global') {
+  // Network-first with saved offline fallback for public app config & number catalogs
+  if (OFFLINE_CACHEABLE_API_PATHS.has(url.pathname)) {
     event.respondWith(
       (async () => {
         try {
           const netRes = await fetch(event.request);
           if (netRes && netRes.ok) {
             const clone = netRes.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('/api/background/global', clone)).catch(() => {});
+            caches.open(CACHE_NAME).then((cache) => cache.put(url.pathname, clone)).catch(() => {});
           }
           return netRes;
         } catch {
-          const cached = await caches.match('/api/background/global');
+          const cached = await caches.match(url.pathname);
           if (cached) return cached;
-          return new Response(JSON.stringify({ enabled: false, slots: [null, null, null] }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
+          if (url.pathname === '/api/background/global') {
+            return new Response(JSON.stringify({ enabled: false, slots: [null, null, null] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(JSON.stringify({ offline: true }), {
+            status: 503,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Veribox-Offline': '1',
+            },
           });
         }
       })()
@@ -125,7 +140,28 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (url.pathname.startsWith('/api/') || url.pathname.includes('supabase.co')) {
+  // Never intercept Server-Sent Events or Supabase realtime sockets
+  if (
+    url.pathname.includes('/stream') ||
+    url.pathname.includes('supabase.co')
+  ) {
+    return;
+  }
+
+  // Return clean offline JSON marker on failed API GETs so client never shows raw HTTP/HTML error banners offline
+  if (url.pathname.startsWith('/api/')) {
+    event.respondWith(
+      fetch(event.request).catch(
+        () =>
+          new Response(JSON.stringify({ offline: true }), {
+            status: 503,
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Veribox-Offline': '1',
+            },
+          })
+      )
+    );
     return;
   }
 
@@ -141,7 +177,7 @@ self.addEventListener('fetch', (event) => {
           }
           return netRes;
         } catch {
-          return (await caches.match('/index.html')) || (await caches.match('/'));
+          return (await caches.match('/index.html')) || (await caches.match('/')) || Response.error();
         }
       })()
     );
@@ -171,7 +207,7 @@ self.addEventListener('fetch', (event) => {
           });
           return response;
         })
-        .catch(() => undefined);
+        .catch(() => Response.error());
     })
   );
 });

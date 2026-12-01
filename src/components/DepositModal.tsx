@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { parseJsonResponse } from '../utils/apiFetch';
+import { isDeviceOffline, isOfflineNetworkError } from '../utils/network';
 import { ensureSupabaseClient, getActiveSupabaseClient } from '../utils/supabase';
 
 interface DepositModalProps {
@@ -58,6 +59,7 @@ export function DepositModal({
       setAmount(nextVal);
       setCustomInput(String(nextVal));
     }
+    if (isDeviceOffline()) return;
     let cancelled = false;
     fetch('/api/wallet/status')
       .then((r) => parseJsonResponse<{ configured?: boolean }>(r))
@@ -98,6 +100,11 @@ export function DepositModal({
     const finalEmail = email.trim() || userEmail || 'customer@veribox.app';
     if (!finalEmail.includes('@')) {
       setError('Please provide a valid email address for receipt');
+      return;
+    }
+
+    if (isDeviceOffline()) {
+      setError('You are offline — reconnect to start a deposit.');
       return;
     }
 
@@ -179,7 +186,13 @@ export function DepositModal({
 
       throw new Error(data.error || 'Unable to process deposit');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Deposit initiation failed');
+      setError(
+        isOfflineNetworkError(err)
+          ? 'You are offline — reconnect to start a deposit.'
+          : err instanceof Error
+            ? err.message
+            : 'Deposit initiation failed'
+      );
     } finally {
       setLoading(false);
     }
@@ -252,8 +265,8 @@ export function DepositModal({
             <div className="flex items-start gap-2 rounded-xl border border-[#D4AF37]/45 bg-[#D4AF37]/12 px-3.5 py-2.5 text-xs font-semibold text-[#8A6208] dark:text-[#F5D77A]">
               <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5" />
               <span>
-                Deposit adds to your wallet and will automatically unlock{' '}
-                <strong className="font-black">{unlockIntentLabel}</strong> once completed.
+                Deposit adds to your wallet only. After depositing, return and tap{' '}
+                <strong className="font-black">Buy</strong> to unlock {unlockIntentLabel}.
               </span>
             </div>
           )}

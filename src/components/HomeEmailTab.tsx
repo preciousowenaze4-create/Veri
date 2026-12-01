@@ -15,12 +15,14 @@ import {
   Send,
   Sparkles,
   Trash2,
+  WifiOff,
   X,
 } from 'lucide-react';
 import type { EmailMessageDetail, EmailMessageSummary, TempEmailAccount } from '../types';
 import { formatRelativeTime } from '../utils/clipboard';
 
 interface HomeEmailTabProps {
+  isOnline?: boolean;
   emailDomain?: string;
   isOwnerAdmin?: boolean;
   numbersLocked?: boolean;
@@ -67,6 +69,7 @@ function providerName(domain: string, mode?: string): string {
 }
 
 export function HomeEmailTab({
+  isOnline = true,
   emailDomain = 'veribox.name.ng',
   isOwnerAdmin = false,
   numbersLocked = false,
@@ -722,7 +725,12 @@ export function HomeEmailTab({
                   <h2 className="font-display text-base sm:text-lg font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
                     Email &amp; Code Inbox
                   </h2>
-                  {activeEmail && autoRefresh && (
+                  {activeEmail && !isOnline ? (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-[#D4AF37]/30 bg-[#D4AF37]/10 px-1.5 py-0.5 text-[10px] font-bold text-[#8A6208] dark:text-[#F5D77A]">
+                      <WifiOff className="h-3 w-3" />
+                      <span>Offline</span>
+                    </span>
+                  ) : activeEmail && autoRefresh ? (
                     emailError ? (
                       <span className="inline-flex items-center gap-1 rounded-md border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 dark:text-rose-300">
                         <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
@@ -734,29 +742,38 @@ export function HomeEmailTab({
                         <span>{emailStreamConnected ? 'Live' : 'Auto'}</span>
                       </span>
                     )
-                  )}
+                  ) : null}
                 </div>
                 <p className="mt-0.5 text-xs text-[#6E6552] tabular-nums dark:text-[#A89F8C]">
                   {activeEmail
-                    ? autoRefresh
-                      ? `Live sync (${countdown}s) · Last checked ${
+                    ? !isOnline
+                      ? `Offline — Showing saved inbox${
                           lastCheckedAt
-                            ? new Date(lastCheckedAt).toLocaleTimeString([], {
+                            ? ` · Last synced ${new Date(lastCheckedAt).toLocaleTimeString([], {
                                 hour: '2-digit',
                                 minute: '2-digit',
-                                second: '2-digit',
-                              })
-                            : 'just now'
-                        }`
-                      : `Tap Refresh to pull new codes${
-                          lastCheckedAt
-                            ? ` · Last checked ${new Date(lastCheckedAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                                second: '2-digit',
                               })}`
                             : ''
                         }`
+                      : autoRefresh
+                        ? `Live sync (${countdown}s) · Last checked ${
+                            lastCheckedAt
+                              ? new Date(lastCheckedAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  second: '2-digit',
+                                })
+                              : 'just now'
+                          }`
+                        : `Tap Refresh to pull new codes${
+                            lastCheckedAt
+                              ? ` · Last checked ${new Date(lastCheckedAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  second: '2-digit',
+                                })}`
+                              : ''
+                          }`
                     : `Generate or create an @${emailDomain} email to receive verification codes`}
                 </p>
               </div>
@@ -764,7 +781,7 @@ export function HomeEmailTab({
               <button
                 type="button"
                 onClick={onRefreshInbox}
-                disabled={loadingMessages || !activeEmail}
+                disabled={loadingMessages || !activeEmail || !isOnline}
                 className="inline-flex min-h-[38px] items-center gap-2 rounded-xl bg-[#D4AF37]/15 px-3.5 py-1.5 text-xs font-bold text-[#8A6208] transition-colors hover:bg-[#D4AF37]/25 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer dark:text-[#F5D77A]"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loadingMessages ? 'animate-spin' : ''}`} />
@@ -772,7 +789,7 @@ export function HomeEmailTab({
               </button>
             </div>
 
-            {emailError && (
+            {isOnline && emailError && (
               <div
                 role="alert"
                 className="mt-4 flex flex-wrap items-start justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-700 dark:text-rose-200"
@@ -797,7 +814,7 @@ export function HomeEmailTab({
             )}
 
             <div className="mt-4 space-y-2.5">
-              {loadingMessages && messages.length === 0 ? (
+              {loadingMessages && messages.length === 0 && isOnline ? (
                 <div className="space-y-2.5">
                   {[1, 2, 3].map((n) => (
                     <div
@@ -806,7 +823,7 @@ export function HomeEmailTab({
                     />
                   ))}
                 </div>
-              ) : messages.length === 0 && emailError ? (
+              ) : messages.length === 0 && isOnline && emailError ? (
                 <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-rose-500/30 py-8 text-center px-4">
                   <p className="text-xs font-semibold text-[#6E6552] dark:text-[#A89F8C]">
                     Inbox sync paused due to the error above. Tap <strong>Retry</strong> to check again.

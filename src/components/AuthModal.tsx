@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { UserModerationLockoutState } from '../types';
 import { parseJsonResponse } from '../utils/apiFetch';
+import { isDeviceOffline, isOfflineNetworkError } from '../utils/network';
 import { ensureSupabaseClient } from '../utils/supabase';
 
 const LAST_AUTH_EMAIL_KEY = 'veribox_last_auth_email_v1';
@@ -95,7 +96,13 @@ export function AuthModal({
         throw new Error(oauthErr.message);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to start Google sign in.');
+      setError(
+        isOfflineNetworkError(err) || isDeviceOffline()
+          ? 'You are offline — reconnect to continue.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to start Google sign in.'
+      );
       setGoogleLoading(false);
     }
   };
@@ -115,6 +122,10 @@ export function AuthModal({
       return;
     }
 
+    if (isDeviceOffline()) {
+      setError('You are offline — reconnect to sign in.');
+      return;
+    }
     setSubmitting(true);
     try {
       const client = await ensureSupabaseClient();
@@ -187,7 +198,11 @@ export function AuthModal({
       }
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Authentication failed. Please check your details.'
+        isOfflineNetworkError(err) || isDeviceOffline()
+          ? 'You are offline — reconnect to continue.'
+          : err instanceof Error
+            ? err.message
+            : 'Authentication failed. Please check your details.'
       );
     } finally {
       setSubmitting(false);

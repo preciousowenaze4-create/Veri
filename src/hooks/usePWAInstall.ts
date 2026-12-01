@@ -203,14 +203,33 @@ export function useOnlineStatus() {
   );
 
   useEffect(() => {
+    const syncNavigator = () => {
+      if (typeof navigator !== 'undefined') {
+        setIsOnline(navigator.onLine !== false);
+      }
+    };
     const onOnline = () => setIsOnline(true);
     const onOffline = () => setIsOnline(false);
+    const onConnectivityHint = (event: Event) => {
+      const detail = (event as CustomEvent<{ online?: boolean }>).detail;
+      if (typeof detail?.online === 'boolean') {
+        if (!detail.online || typeof navigator === 'undefined' || navigator.onLine !== false) {
+          setIsOnline(detail.online);
+        }
+      }
+    };
 
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    window.addEventListener('veribox:connectivity', onConnectivityHint);
+    window.addEventListener('focus', syncNavigator);
+    document.addEventListener('visibilitychange', syncNavigator);
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      window.removeEventListener('veribox:connectivity', onConnectivityHint);
+      window.removeEventListener('focus', syncNavigator);
+      document.removeEventListener('visibilitychange', syncNavigator);
     };
   }, []);
 

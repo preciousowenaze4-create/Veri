@@ -6,6 +6,7 @@ import {
   Clock,
   Loader2,
   ShieldAlert,
+  WifiOff,
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
 import { BanLockoutModal } from './components/BanLockoutModal';
@@ -59,7 +60,6 @@ import type {
   NumberProviderQuote,
   NumberServiceOption,
   NumbersLockConfig,
-  PendingUnlockIntent,
   PhoneNumberEntry,
   PlatformFilter,
   PrivateNumberOrder,
@@ -82,6 +82,7 @@ import {
   type CustomBackgroundState,
 } from './utils/customBackgroundStorage';
 import { CUSTOM_EMAIL_DOMAIN } from './utils/directEmailFallback';
+import { isDeviceOffline, isOfflineNetworkError } from './utils/network';
 import {
   ensureSupabaseClient,
   getActiveSupabaseClient,
@@ -106,7 +107,6 @@ const STORAGE_KEYS = {
   pendingRef: 'veribox_pending_paystack_ref',
   pendingWallpaperRef: 'veribox_pending_wallpaper_ref',
   pendingBadgeRef: 'veribox_pending_badge_ref',
-  pendingUnlockIntent: 'veribox_pending_unlock_intent_v1',
   wallpaperSubCache: 'veribox_wallpaper_sub_v1',
   badgeStateCache: 'veribox_badge_state_v1',
   dailyGenerateQuota: 'veribox_daily_generate_quota_v1',
@@ -115,6 +115,8 @@ const STORAGE_KEYS = {
   moderationLockoutCache: 'veribox_moderation_lockout_v1',
   lastAuthEmail: 'veribox_last_auth_email_v1',
   verifiedBadgeCache: 'veribox_verified_badge_cache_v1',
+  numbersServicesCache: 'veribox_numbers_services_v1',
+  numbersLowestDealsCache: 'veribox_numbers_lowest_deals_v1',
 };
 
 const FREE_DAILY_EMAIL_LIMIT = 5;
@@ -283,8 +285,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabId>('home');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [fiveSimConfigured, setFiveSimConfigured] = useState<boolean>(false);
-  const [grizzlyConfigured, setGrizzlyConfigured] = useState<boolean>(false);
+  const [fiveSimConfigured, setFiveSimConfigured] = useState<boolean>(true);
+  const [grizzlyConfigured, setGrizzlyConfigured] = useState<boolean>(true);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     const stored = readStorage<string | null>(STORAGE_KEYS.theme, null);
@@ -335,7 +337,6 @@ export default function App() {
   const [badgeModalOpen, setBadgeModalOpen] = useState<boolean>(false);
   const [depositSuggestedAmount, setDepositSuggestedAmount] = useState<number | null>(null);
   const [depositIntentLabel, setDepositIntentLabel] = useState<string | null>(null);
-  const fulfillingUnlockIntentRef = useRef<boolean>(false);
   const moderationCheckSeqRef = useRef<number>(0);
   const [pendingAppealVerifyToken, setPendingAppealVerifyToken] = useState<string | null>(() => {
     try {
@@ -398,8 +399,9 @@ export default function App() {
   );
   const [wallpaperExpiryNowMs, setWallpaperExpiryNowMs] = useState<number>(() => Date.now());
   const [wallpaperModalOpen, setWallpaperModalOpen] = useState<boolean>(false);
-  const [wallpaperModalInitialTier, setWallpaperModalInitialTier] =
-    useState<WallpaperPlanTier>('pro');
+  const [wallpaperModalInitialTier, setWallpaperModalInitialTier] = useState<
+    WallpaperPlanTier | undefined
+  >(undefined);
   const [wallpaperPickerRequestToken, setWallpaperPickerRequestToken] = useState<number>(0);
   const pendingPickerAfterPayRef = useRef<boolean>(false);
 
@@ -521,6 +523,11 @@ export default function App() {
       updatedBy: lockCfg.updatedBy ?? null,
     };
     setNumbersLock(normalized);
+    if (!normalized.locked) {
+      setAcquireError(null);
+      setFiveSimConfigured(true);
+      setGrizzlyConfigured(true);
+    }
     try {
       localStorage.setItem(STORAGE_KEYS.numbersLockCache, JSON.stringify(normalized));
     } catch {
@@ -633,11 +640,13 @@ export default function App() {
 
   // Real-time SSE + hydration for Owner's Global 3-Video/Picture Background Broadcast & Phone Number Key Lock
   useEffect(() => {
+    if (!isOnline) return;
     let active = true;
     let source: EventSource | null = null;
     let reconnectTimer: number | null = null;
 
     const fetchLatestGlobalBg = async () => {
+      if (isDeviceOffline()) return;
       try {
         const res = await fetch('/api/background/global', { cache: 'no-store' });
         if (!res.ok) return;
@@ -651,7 +660,7 @@ export default function App() {
     };
 
     const connectStream = () => {
-      if (!active) return;
+      if (!active || isDeviceOffline()) return;
       try {
         source?.close();
       } catch {
@@ -684,7 +693,7 @@ export default function App() {
           // ignore
         }
         source = null;
-        if (reconnectTimer === null) {
+        if (reconnectTimer === null && !isDeviceOffline()) {
           reconnectTimer = window.setTimeout(() => {
             reconnectTimer = null;
             connectStream();
@@ -697,7 +706,7 @@ export default function App() {
     connectStream();
 
     const handleResumeSync = () => {
-      if (document.visibilityState === 'hidden') return;
+      if (document.visibilityState === 'hidden' || isDeviceOffline()) return;
       void fetchLatestGlobalBg();
     };
     window.addEventListener('online', handleResumeSync);
@@ -714,18 +723,23 @@ export default function App() {
       window.removeEventListener('online', handleResumeSync);
       window.removeEventListener('focus', handleResumeSync);
     };
-  }, [applyGlobalBgPayload, applyNumbersLockPayload]);
+  }, [isOnline, applyGlobalBgPayload, applyNumbersLockPayload]);
 
   // Private Numbers Flow state (Setup -> Active Receiver -> History)
-  const [services, setServices] = useState<NumberServiceOption[]>(DEFAULT_SERVICES);
+  const [services, setServices] = useState<NumberServiceOption[]>(() => {
+    const cached = readStorage<NumberServiceOption[]>(STORAGE_KEYS.numbersServicesCache, []);
+    return cached.length > 0 ? cached : DEFAULT_SERVICES;
+  });
   const [selectedService, setSelectedService] = useState<NumberServiceOption | null>(null);
-  const [servicesLoading, setServicesLoading] = useState<boolean>(true);
+  const [servicesLoading, setServicesLoading] = useState<boolean>(false);
 
   const [countries, setCountries] = useState<NumberCountryOption[]>([]);
   const [selectedCountry, setSelectedCountry] = useState<NumberCountryOption | null>(null);
   const [selectedProviderQuote, setSelectedProviderQuote] = useState<NumberProviderQuote | null>(null);
   const [countriesLoading, setCountriesLoading] = useState<boolean>(false);
-  const [lowestDeals, setLowestDeals] = useState<LowestNumberDeal[]>([]);
+  const [lowestDeals, setLowestDeals] = useState<LowestNumberDeal[]>(() =>
+    readStorage<LowestNumberDeal[]>(STORAGE_KEYS.numbersLowestDealsCache, [])
+  );
   const [lowestDealsLoading, setLowestDealsLoading] = useState<boolean>(false);
   const [quantity, setQuantity] = useState<number>(1);
 
@@ -947,6 +961,7 @@ export default function App() {
   }, []);
 
   const checkServerAppVersion = useCallback(async () => {
+    if (isDeviceOffline()) return;
     try {
       const res = await fetch('/api/app/version', { cache: 'no-store' });
       if (!res.ok) return;
@@ -1081,14 +1096,22 @@ export default function App() {
       });
     }
 
+    if (!isOnline) {
+      return () => {
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+        }
+      };
+    }
+
     void checkServerAppVersion();
     const versionTimer = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
+      if (document.visibilityState === 'hidden' || isDeviceOffline()) return;
       void checkServerAppVersion();
     }, 30000);
 
     const handleResumeCheck = () => {
-      if (document.visibilityState === 'hidden') return;
+      if (document.visibilityState === 'hidden' || isDeviceOffline()) return;
       void checkServerAppVersion();
     };
     window.addEventListener('focus', handleResumeCheck);
@@ -1102,7 +1125,7 @@ export default function App() {
         navigator.serviceWorker.removeEventListener('message', handleSwMessage);
       }
     };
-  }, [applyAppUpgradeReload, checkServerAppVersion, pushRealtimeNotification]);
+  }, [isOnline, applyAppUpgradeReload, checkServerAppVersion, pushRealtimeNotification]);
 
 
 
@@ -1135,8 +1158,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!isOnline) return;
     const syncPush = async () => {
-      if (getNotificationPermission() !== 'granted') return;
+      if (isDeviceOffline() || getNotificationPermission() !== 'granted') return;
       const accessToken = await getAuthAccessToken().catch(() => null);
       await ensurePushSubscription({
         userId: walletUserId,
@@ -1150,7 +1174,7 @@ export default function App() {
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [walletUserId, authUser?.id, authUser?.email, activeEmail?.address, getAuthAccessToken]);
+  }, [isOnline, walletUserId, authUser?.id, authUser?.email, activeEmail?.address, getAuthAccessToken]);
 
   const handleModerationHttpFailure = useCallback(
     (
@@ -1187,9 +1211,12 @@ export default function App() {
         setModerationLockout(null);
         writeCachedModerationLockout(null);
         setIsAccountVerified(true);
-        setAccountBadgeColor('gold');
+        setAccountBadgeColor((prev) =>
+          badgeState?.paidActive && badgeState.badgeColor ? badgeState.badgeColor : prev || 'gold'
+        );
         return;
       }
+      if (isDeviceOffline()) return;
       const seq = ++moderationCheckSeqRef.current;
       try {
         const token = await getAuthAccessToken();
@@ -1259,6 +1286,8 @@ export default function App() {
     },
     [
       isOwnerAdmin,
+      badgeState?.paidActive,
+      badgeState?.badgeColor,
       getAuthAccessToken,
       walletUserId,
       authUser?.email,
@@ -1298,7 +1327,7 @@ export default function App() {
         setAdminError(null);
       } catch (err) {
         // Keep background polling and offline mode silent with zero intrusive error alerts
-        if (!silent && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        if (!silent && !isOfflineNetworkError(err)) {
           const message =
             err instanceof Error
               ? err.name === 'TimeoutError' || err.name === 'AbortError'
@@ -1320,7 +1349,7 @@ export default function App() {
   const handleTestInboundPipeline = useCallback(
     async (targetAddress: string) => {
       if (!isOwnerAdmin) return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (isDeviceOffline()) return;
       setTestingInbound(true);
       setAdminTestError(null);
       try {
@@ -1350,7 +1379,7 @@ export default function App() {
         adminDiagnosticsInFlightRef.current = false;
         await fetchAdminDiagnostics(true);
       } catch (err) {
-        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        if (!isOfflineNetworkError(err)) {
           const message =
             err instanceof Error
               ? err.name === 'TimeoutError' || err.name === 'AbortError'
@@ -1368,7 +1397,7 @@ export default function App() {
 
   const fetchAdminUsers = useCallback(async () => {
     if (!isOwnerAdmin) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (isDeviceOffline()) return;
     setAdminUsersLoading(true);
     setAdminUsersError(null);
     try {
@@ -1396,7 +1425,7 @@ export default function App() {
         setAiReviewWaitHours(data.reviewWaitHours);
       }
     } catch (err) {
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      if (!isOfflineNetworkError(err)) {
         setAdminUsersError(
           err instanceof Error ? err.message : 'Failed to load registered users'
         );
@@ -1743,7 +1772,7 @@ export default function App() {
 
   const fetchAdminTransfers = useCallback(async () => {
     if (!isOwnerAdmin) return;
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (isDeviceOffline()) return;
     setAdminTransfersLoading(true);
     setAdminTransfersError(null);
     try {
@@ -1771,7 +1800,7 @@ export default function App() {
         setAdminTransfersError(data.probeError);
       }
     } catch (err) {
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      if (!isOfflineNetworkError(err)) {
         setAdminTransfersError(
           err instanceof Error ? err.message : 'Failed to load transfer history'
         );
@@ -1804,7 +1833,7 @@ export default function App() {
       setUserTransfersError(null);
       return;
     }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (isDeviceOffline()) return;
     setUserTransfersLoading(true);
     setUserTransfersError(null);
     try {
@@ -1826,7 +1855,7 @@ export default function App() {
       }
       setUserTransfers(Array.isArray(data.transfers) ? data.transfers : []);
     } catch (err) {
-      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      if (!isOfflineNetworkError(err)) {
         setUserTransfersError(
           err instanceof Error ? err.message : 'Failed to load your transfer history'
         );
@@ -2315,9 +2344,10 @@ export default function App() {
   // Real-time moderation & appeal status polling + window focus check
   const activeAppealStatus = moderationLockout?.appeal?.status;
   useEffect(() => {
+    if (!isOnline) return;
     void checkModerationStatus();
     const handleFocus = () => {
-      if (document.visibilityState !== 'hidden') {
+      if (document.visibilityState !== 'hidden' && !isDeviceOffline()) {
         void checkModerationStatus();
       }
     };
@@ -2329,7 +2359,7 @@ export default function App() {
         ? 5000
         : 25000;
     const id = window.setInterval(() => {
-      if (document.visibilityState !== 'hidden') {
+      if (document.visibilityState !== 'hidden' && !isDeviceOffline()) {
         void checkModerationStatus();
       }
     }, pollMs);
@@ -2338,11 +2368,11 @@ export default function App() {
       window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleFocus);
     };
-  }, [checkModerationStatus, activeAppealStatus]);
+  }, [isOnline, checkModerationStatus, activeAppealStatus]);
 
   // Real-time Supabase Postgres subscription for user_moderation (unlocks/appeal updates instantly)
   useEffect(() => {
-    if (!authUser?.id || isOwnerAdmin) return;
+    if (!isOnline || !authUser?.id || isOwnerAdmin) return;
     let active = true;
     let cleanupChannel: (() => void) | null = null;
 
@@ -2379,11 +2409,11 @@ export default function App() {
       active = false;
       cleanupChannel?.();
     };
-  }, [authUser?.id, isOwnerAdmin, checkModerationStatus]);
+  }, [isOnline, authUser?.id, isOwnerAdmin, checkModerationStatus, checkServerAppVersion]);
 
   // Real-time Supabase Postgres subscription for owner admin
   useEffect(() => {
-    if (!isOwnerAdmin || !authUser?.id) {
+    if (!isOnline || !isOwnerAdmin || !authUser?.id) {
       return;
     }
 
@@ -2455,14 +2485,14 @@ export default function App() {
       active = false;
       cleanupChannel?.();
     };
-  }, [isOwnerAdmin, authUser?.id, fetchAdminDiagnostics, fetchAdminTransfers, fetchAdminUsers]);
+  }, [isOnline, isOwnerAdmin, authUser?.id, fetchAdminDiagnostics, fetchAdminTransfers, fetchAdminUsers]);
 
   // Real-time silent polling while owner is viewing Profile/Admin
   useEffect(() => {
-    if (!isOwnerAdmin) return;
+    if (!isOnline || !isOwnerAdmin) return;
 
     const handleResume = () => {
-      if (document.visibilityState === 'hidden') return;
+      if (document.visibilityState === 'hidden' || isDeviceOffline()) return;
       void fetchAdminDiagnostics(true);
     };
 
@@ -2471,7 +2501,7 @@ export default function App() {
 
     const intervalMs = activeTab === 'profile' ? 6000 : 45000;
     const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'hidden') return;
+      if (document.visibilityState === 'hidden' || isDeviceOffline()) return;
       void fetchAdminDiagnostics(true);
     }, intervalMs);
 
@@ -2480,7 +2510,7 @@ export default function App() {
       window.removeEventListener('focus', handleResume);
       document.removeEventListener('visibilitychange', handleResume);
     };
-  }, [isOwnerAdmin, activeTab, fetchAdminDiagnostics]);
+  }, [isOnline, isOwnerAdmin, activeTab, fetchAdminDiagnostics]);
 
   const handleSignOut = useCallback(async () => {
     const wasStrictlyLocked = Boolean(
@@ -2644,6 +2674,7 @@ export default function App() {
   }, [showToast]);
 
   const syncServerWalletBalance = useCallback(async () => {
+    if (isDeviceOffline()) return;
     try {
       const sbToken = await getAuthAccessToken();
       const headers: Record<string, string> = {};
@@ -2722,7 +2753,6 @@ export default function App() {
             );
           }
           void fetchUserTransfers();
-          void fulfillPendingUnlockIntentRef.current?.(resolvedBalance);
         }
       } catch {
         // Retry on next focus if transient
@@ -2764,6 +2794,7 @@ export default function App() {
   );
 
   const syncWallpaperSubscription = useCallback(async () => {
+    if (isDeviceOffline()) return;
     try {
       const sbToken = await getAuthAccessToken();
       const headers: Record<string, string> = {};
@@ -2784,7 +2815,7 @@ export default function App() {
 
   const verifyWallpaperReference = useCallback(
     async (reference: string) => {
-      if (!reference) return;
+      if (!reference || isDeviceOffline()) return;
       try {
         const sbToken = await getAuthAccessToken();
         const headers: Record<string, string> = {};
@@ -2830,11 +2861,15 @@ export default function App() {
     (payload: VerifiedBadgeState | null | undefined) => {
       if (!payload) return;
       setBadgeState(payload);
-      if (payload.active && payload.badgeColor) {
-        setIsAccountVerified(true);
-        setAccountBadgeColor(payload.badgeColor);
-      }
+      const nextVerified = Boolean(payload.isVerified || payload.paidActive || isOwnerAdmin);
+      setIsAccountVerified(nextVerified);
+      setAccountBadgeColor(
+        payload.badgeColor || (isOwnerAdmin ? 'gold' : nextVerified ? 'blue' : null)
+      );
       try {
+        const vMap = readStorage<Record<string, boolean>>(STORAGE_KEYS.verifiedBadgeCache, {});
+        vMap[walletUserId] = nextVerified;
+        localStorage.setItem(STORAGE_KEYS.verifiedBadgeCache, JSON.stringify(vMap));
         localStorage.setItem(
           `${STORAGE_KEYS.badgeStateCache}:${walletUserId}`,
           JSON.stringify(payload)
@@ -2843,10 +2878,11 @@ export default function App() {
         // Non-blocking
       }
     },
-    [walletUserId]
+    [walletUserId, isOwnerAdmin]
   );
 
   const syncBadgeSubscription = useCallback(async () => {
+    if (isDeviceOffline()) return;
     try {
       const sbToken = await getAuthAccessToken();
       const headers: Record<string, string> = {};
@@ -2913,137 +2949,15 @@ export default function App() {
     [getAuthAccessToken, applyBadgeStatePayload, checkModerationStatus, showToast]
   );
 
-  const fulfillPendingUnlockIntent = useCallback(
-    async (availableBalance?: number | null) => {
-      if (fulfillingUnlockIntentRef.current) return;
-      let intent: PendingUnlockIntent | null = null;
-      try {
-        const raw = localStorage.getItem(STORAGE_KEYS.pendingUnlockIntent);
-        if (!raw) return;
-        intent = JSON.parse(raw) as PendingUnlockIntent;
-      } catch {
-        return;
-      }
-      if (!intent || !intent.kind) return;
-      if (Date.now() - (intent.createdAt || 0) > 30 * 60_000) {
-        try {
-          localStorage.removeItem(STORAGE_KEYS.pendingUnlockIntent);
-        } catch {
-          // ignore
-        }
-        return;
-      }
-      if (typeof availableBalance === 'number' && availableBalance < intent.requiredAmount) {
-        return;
-      }
-
-      fulfillingUnlockIntentRef.current = true;
-      try {
-        try {
-          localStorage.removeItem(STORAGE_KEYS.pendingUnlockIntent);
-        } catch {
-          // ignore
-        }
-        setDepositSuggestedAmount(null);
-        setDepositIntentLabel(null);
-
-        const sbToken = await getAuthAccessToken();
-        if (!sbToken) return;
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${sbToken}`,
-        };
-
-        if (intent.kind === 'wallpaper') {
-          const res = await fetch('/api/wallpaper/subscribe', {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              planTier: intent.planTier,
-              billingPeriod: intent.billingPeriod,
-              bonusChoice: intent.bonusChoice,
-            }),
-          });
-          const data = await parseJsonResponse<
-            WallpaperSubscriptionState & { ok?: boolean; walletBalance?: number | null }
-          >(res);
-          if (res.ok && data.ok) {
-            applyWallpaperSubPayload(data);
-            handleChangeBgSourcePreference('personal');
-            if (typeof data.walletBalance === 'number') {
-              setWalletBalance(data.walletBalance);
-            }
-            void fetchUserTransfers();
-            showToast(`${intent.label} unlocked from your deposit! Pick your wallpaper now.`);
-            setActiveTab('profile');
-            setProfileInitialSubTab('account');
-            setWallpaperPickerRequestToken((prev) => prev + 1);
-          }
-        } else if (intent.kind === 'badge') {
-          const res = await fetch('/api/badge/subscribe', {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              badgeColor: intent.badgeColor,
-              billingPeriod: intent.billingPeriod,
-            }),
-          });
-          const data = await parseJsonResponse<
-            VerifiedBadgeState & { ok?: boolean; walletBalance?: number | null }
-          >(res);
-          if (res.ok && data.ok) {
-            applyBadgeStatePayload(data);
-            if (typeof data.walletBalance === 'number') {
-              setWalletBalance(data.walletBalance);
-            }
-            void checkModerationStatus();
-            void fetchUserTransfers();
-            showToast(`${intent.label} unlocked & verified from your deposit!`);
-            setActiveTab('profile');
-            setProfileInitialSubTab('account');
-          }
-        }
-      } catch {
-        // Non-blocking
-      } finally {
-        fulfillingUnlockIntentRef.current = false;
-      }
-    },
-    [
-      getAuthAccessToken,
-      applyWallpaperSubPayload,
-      applyBadgeStatePayload,
-      handleChangeBgSourcePreference,
-      checkModerationStatus,
-      fetchUserTransfers,
-      showToast,
-    ]
-  );
-
-  const fulfillPendingUnlockIntentRef = useRef<
-    ((availableBalance?: number | null) => Promise<void>) | null
-  >(null);
-  fulfillPendingUnlockIntentRef.current = fulfillPendingUnlockIntent;
-
   const openDepositWithIntent = useCallback(
-    (suggestedAmount?: number, unlockIntent?: PendingUnlockIntent) => {
-      if (unlockIntent) {
-        try {
-          localStorage.setItem(STORAGE_KEYS.pendingUnlockIntent, JSON.stringify(unlockIntent));
-        } catch {
-          // ignore
-        }
-        setDepositSuggestedAmount(suggestedAmount ?? unlockIntent.requiredAmount);
-        setDepositIntentLabel(unlockIntent.label);
-      } else {
-        try {
-          localStorage.removeItem(STORAGE_KEYS.pendingUnlockIntent);
-        } catch {
-          // ignore
-        }
-        setDepositSuggestedAmount(suggestedAmount ?? null);
-        setDepositIntentLabel(null);
+    (suggestedAmount?: number, hintLabel?: string) => {
+      try {
+        localStorage.removeItem('veribox_pending_unlock_intent_v1');
+      } catch {
+        // ignore
       }
+      setDepositSuggestedAmount(suggestedAmount ?? null);
+      setDepositIntentLabel(hintLabel ?? null);
       requireAuth('Sign in to fund your Naira wallet', () => setDepositModalOpen(true));
     },
     [requireAuth]
@@ -3093,6 +3007,36 @@ export default function App() {
     return () => window.clearTimeout(timeoutId);
   }, [wallpaperSub?.subscription?.expiresAt, wallpaperSub?.active, syncWallpaperSubscription]);
 
+  // Real-time Verified Badge expiry timer (automatically locks & clears badge once period ends)
+  useEffect(() => {
+    const expiresIso = badgeState?.subscription?.expiresAt;
+    if (!expiresIso) return;
+    const expiresMs = Date.parse(expiresIso);
+    if (!Number.isFinite(expiresMs)) return;
+
+    const remainingMs = expiresMs - Date.now();
+    if (remainingMs <= 0) {
+      if (badgeState?.paidActive) {
+        void syncBadgeSubscription();
+        void checkModerationStatus();
+      }
+      return;
+    }
+
+    const waitMs = Math.min(remainingMs + 200, 2_147_000_000);
+    const timeoutId = window.setTimeout(() => {
+      void syncBadgeSubscription();
+      void checkModerationStatus();
+    }, waitMs);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [
+    badgeState?.subscription?.expiresAt,
+    badgeState?.paidActive,
+    syncBadgeSubscription,
+    checkModerationStatus,
+  ]);
+
   // Sync wallet balance & user's own transfer history from server/Supabase + subscribe to Supabase Realtime & lightweight 6s polling when signed in
   useEffect(() => {
     if (!authUser) {
@@ -3100,12 +3044,17 @@ export default function App() {
       setUserTransfersError(null);
       return;
     }
+    if (!isOnline) {
+      return;
+    }
 
     void syncServerWalletBalance();
     void fetchUserTransfers();
 
     const pollId = window.setInterval(() => {
-      void syncServerWalletBalance();
+      if (!isDeviceOffline()) {
+        void syncServerWalletBalance();
+      }
     }, 6000);
 
     let active = true;
@@ -3166,11 +3115,11 @@ export default function App() {
       window.clearInterval(pollId);
       cleanupChannel?.();
     };
-  }, [authUser, walletUserId, syncServerWalletBalance, fetchUserTransfers, showToast]);
+  }, [isOnline, authUser, walletUserId, syncServerWalletBalance, fetchUserTransfers, showToast]);
 
   // Automatically verify payment redirect / pending Paystack reference after auth hydrates & on tab focus
   useEffect(() => {
-    if (!authHydrated) return;
+    if (!authHydrated || !isOnline) return;
 
     const params = new URLSearchParams(window.location.search);
     const urlReference = params.get('reference') || params.get('trxref');
@@ -3221,6 +3170,7 @@ export default function App() {
     }
 
     const handleResume = () => {
+      if (isDeviceOffline()) return;
       void syncServerWalletBalance();
       void syncWallpaperSubscription();
       void syncBadgeSubscription();
@@ -3245,6 +3195,7 @@ export default function App() {
     window.addEventListener('focus', handleResume);
     return () => window.removeEventListener('focus', handleResume);
   }, [
+    isOnline,
     authHydrated,
     verifyDepositReference,
     verifyWallpaperReference,
@@ -3284,6 +3235,10 @@ export default function App() {
 
   // Private Numbers API helpers
   const loadServices = useCallback(async () => {
+    if (isDeviceOffline()) {
+      setServicesLoading(false);
+      return;
+    }
     setServicesLoading(true);
     try {
       const res = await fetch('/api/numbers/services');
@@ -3303,21 +3258,35 @@ export default function App() {
       }
       if (Array.isArray(data.services) && data.services.length > 0) {
         setServices(data.services);
+        try {
+          localStorage.setItem(STORAGE_KEYS.numbersServicesCache, JSON.stringify(data.services));
+        } catch {
+          // non-blocking
+        }
       }
     } catch {
-      // Keep default popular services
+      // Keep default / cached services cleanly
     } finally {
       setServicesLoading(false);
     }
   }, []);
 
   const loadLowestDeals = useCallback(async (refresh = false) => {
+    if (isDeviceOffline()) {
+      setLowestDealsLoading(false);
+      return;
+    }
     setLowestDealsLoading(true);
     try {
       const res = await fetch(`/api/numbers/lowest${refresh ? '?refresh=1' : ''}`);
       const data = await parseJsonResponse<{ deals?: LowestNumberDeal[] }>(res);
       if (res.ok && Array.isArray(data.deals)) {
         setLowestDeals(data.deals);
+        try {
+          localStorage.setItem(STORAGE_KEYS.numbersLowestDealsCache, JSON.stringify(data.deals));
+        } catch {
+          // non-blocking
+        }
       }
     } catch {
       // Non-blocking
@@ -3346,7 +3315,12 @@ export default function App() {
       preselectCountrySlug?: string,
       preselectProviderId?: NumberProviderId
     ) => {
+      if (isDeviceOffline()) {
+        setCountriesLoading(false);
+        return;
+      }
       setCountriesLoading(true);
+      setAcquireError(null);
       setCountries([]);
       setSelectedCountry(null);
       setSelectedProviderQuote(null);
@@ -3369,9 +3343,11 @@ export default function App() {
           }
         }
       } catch (err) {
-        setAcquireError(
-          err instanceof Error ? err.message : 'Unable to fetch country availability'
-        );
+        if (!isOfflineNetworkError(err)) {
+          setAcquireError(
+            err instanceof Error ? err.message : 'Unable to fetch country availability'
+          );
+        }
       } finally {
         setCountriesLoading(false);
       }
@@ -3573,6 +3549,10 @@ export default function App() {
         showToast(lockMsg);
         return null;
       }
+      if (!isOnline || isDeviceOffline()) {
+        showToast('You are offline — reconnect to buy a phone number.');
+        return null;
+      }
 
       const availableBalance = Math.max(0, walletBalance - effectiveReservedBalance);
       const requiredNgn = params.unitPriceNgn * params.qty;
@@ -3671,15 +3651,20 @@ export default function App() {
         );
         return preparedOrders;
       } catch (err) {
-        const msg = err instanceof Error ? err.message : 'Unable to assign numbers';
-        setAcquireError(msg);
-        showToast(msg);
+        if (!isOfflineNetworkError(err)) {
+          const msg = err instanceof Error ? err.message : 'Unable to assign numbers';
+          setAcquireError(msg);
+          showToast(msg);
+        } else {
+          showToast('Offline — reconnect to buy a phone number.');
+        }
         return null;
       } finally {
         setAcquiring(false);
       }
     },
     [
+      isOnline,
       numbersLock.locked,
       numbersLock.message,
       walletBalance,
@@ -3694,6 +3679,7 @@ export default function App() {
 
   const handleCheckOrder = useCallback(
     async (orderId: number, providerOverride?: NumberProviderId, tokenOverride?: string) => {
+      if (isDeviceOffline()) return;
       const matched =
         activeOrdersRef.current.find((o) => o.id === orderId) ||
         numberHistoryRef.current.find((o) => o.id === orderId);
@@ -4000,6 +3986,7 @@ export default function App() {
   // Live SSE stream for active selected private number
   useEffect(() => {
     if (
+      !isOnline ||
       activeTab !== 'numbers' ||
       numbersViewMode !== 'receiver' ||
       !selectedOrder ||
@@ -4048,6 +4035,7 @@ export default function App() {
       setStreamConnected(false);
     };
   }, [
+    isOnline,
     activeTab,
     numbersViewMode,
     selectedOrder?.id,
@@ -4067,7 +4055,7 @@ export default function App() {
         )) || null;
 
   useEffect(() => {
-    if (!waitingOrder) {
+    if (!isOnline || !waitingOrder) {
       return;
     }
 
@@ -4076,7 +4064,7 @@ export default function App() {
     const isForegroundReceiver = activeTab === 'numbers' && numbersViewMode === 'receiver';
 
     const pollNow = async () => {
-      if (cancelled || inFlight) return;
+      if (cancelled || inFlight || isDeviceOffline()) return;
       inFlight = true;
       try {
         await handleCheckOrder(waitingOrder.id, waitingOrder.provider || 'fivesim', waitingOrder.chargeToken);
@@ -4095,6 +4083,7 @@ export default function App() {
       window.clearInterval(timer);
     };
   }, [
+    isOnline,
     activeTab,
     numbersViewMode,
     waitingOrder?.id,
@@ -4165,7 +4154,7 @@ export default function App() {
     async (accountOverride?: TempEmailAccount | null, silent = false) => {
       const target = accountOverride ?? activeEmail;
       if (!target) return;
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (!isOnline || isDeviceOffline()) {
         if (!silent) {
           setLoadingEmailMessages(false);
         }
@@ -4203,20 +4192,22 @@ export default function App() {
         if (!res.ok) {
           const codeSuffix = data.code ? ` [${data.code}]` : '';
           throw new Error(
-            `HTTP ${res.status}${codeSuffix}: ${data.error || res.statusText || 'Failed to read email inbox'}`
+            `HTTP ${res.status}${codeSuffix}: ${data.error || res.statusText || 'Could not load inbox emails'}`
           );
         }
         applyInboxSnapshot(target.address, data.messages || [], silent);
         setLastEmailCheckedAt(new Date().toISOString());
         setEmailError(data.warning ? `Sync warning: ${data.warning}` : null);
       } catch (err) {
-        if (!silent && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        if (isOfflineNetworkError(err) || isDeviceOffline()) {
+          if (!silent) {
+            setEmailError(null);
+          }
+          return;
+        }
+        if (!silent) {
           const message =
-            err instanceof Error
-              ? err.name === 'TimeoutError' || err.name === 'AbortError'
-                ? 'Request timed out while checking email inbox'
-                : err.message
-              : 'Failed to load emails';
+            err instanceof Error ? err.message : 'Unable to sync inbox right now';
           setEmailError(message);
         }
       } finally {
@@ -4226,10 +4217,14 @@ export default function App() {
         }
       }
     },
-    [activeEmail, applyInboxSnapshot, getAuthAccessToken]
+    [isOnline, activeEmail, applyInboxSnapshot, getAuthAccessToken]
   );
 
   const handleGenerateCustomEmail = useCallback(async () => {
+    if (!isOnline || isDeviceOffline()) {
+      showToast('You are offline — reconnect to generate a new email.');
+      return;
+    }
     const usedToday = readDailyGenerateCount(walletUserId);
     setDailyGenerateUsed(usedToday);
     if (!isOwnerAdmin && usedToday >= FREE_DAILY_EMAIL_LIMIT) {
@@ -4289,17 +4284,25 @@ export default function App() {
           : `Generated ${data.address} · ${remaining}/${FREE_DAILY_EMAIL_LIMIT} free left today`
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : `Could not generate @${emailDomain} email`;
-      setEmailError(msg);
-      showToast(msg);
+      if (isOfflineNetworkError(err) || isDeviceOffline()) {
+        showToast('You are offline — reconnect to generate a new email.');
+      } else {
+        const msg = err instanceof Error ? err.message : `Could not generate @${emailDomain} email`;
+        setEmailError(msg);
+        showToast(msg);
+      }
     } finally {
       setGeneratingEmail(false);
     }
-  }, [walletUserId, isOwnerAdmin, emailDomain, getAuthAccessToken, showToast]);
+  }, [isOnline, walletUserId, isOwnerAdmin, emailDomain, getAuthAccessToken, showToast]);
 
   const handleOpenEmailDetail = useCallback(
     async (id: string) => {
       if (!activeEmail) return;
+      if (!isOnline || isDeviceOffline()) {
+        showToast('You are offline — reconnect to open this email.');
+        return;
+      }
       setLoadingEmailDetail(true);
       try {
         const sbToken = await getAuthAccessToken();
@@ -4324,24 +4327,27 @@ export default function App() {
         setEmailMessages((prev) => prev.map((m) => (m.id === id ? { ...m, seen: true } : m)));
         setEmailError(null);
       } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.name === 'TimeoutError' || err.name === 'AbortError'
-              ? 'Request timed out while opening email'
-              : err.message
-            : 'Failed to open email';
-        setEmailError(msg);
-        showToast(msg);
+        if (isOfflineNetworkError(err) || isDeviceOffline()) {
+          showToast('You are offline — reconnect to open this email.');
+        } else {
+          const msg = err instanceof Error ? err.message : 'Failed to open email';
+          setEmailError(msg);
+          showToast(msg);
+        }
       } finally {
         setLoadingEmailDetail(false);
       }
     },
-    [activeEmail, getAuthAccessToken, showToast]
+    [isOnline, activeEmail, getAuthAccessToken, showToast]
   );
 
   const handleDeleteEmailMessage = useCallback(
     async (id: string) => {
       if (!activeEmail) return;
+      if (!isOnline || isDeviceOffline()) {
+        showToast('You are offline — reconnect to delete messages.');
+        return;
+      }
       try {
         const sbToken = await getAuthAccessToken();
         const headers: Record<string, string> = {
@@ -4361,10 +4367,10 @@ export default function App() {
         setSelectedEmailDetail(null);
         showToast('Email deleted');
       } catch {
-        showToast('Could not delete email');
+        showToast(isDeviceOffline() ? 'You are offline — reconnect to delete messages.' : 'Could not delete email');
       }
     },
-    [activeEmail, getAuthAccessToken, showToast]
+    [isOnline, activeEmail, getAuthAccessToken, showToast]
   );
 
   const handleSendEmail = useCallback(
@@ -4374,6 +4380,12 @@ export default function App() {
       subject: string;
       text: string;
     }): Promise<{ ok: boolean; id?: string | null; error?: string }> => {
+      if (!isOnline || isDeviceOffline()) {
+        return {
+          ok: false,
+          error: 'You are offline — reconnect to send emails.',
+        };
+      }
       try {
         const sbToken = await getAuthAccessToken();
         const matchingAcct =
@@ -4415,21 +4427,23 @@ export default function App() {
         showToast(`Email sent to ${payload.toAddress}`);
         return { ok: true, id: data.id || null };
       } catch (err) {
+        if (isOfflineNetworkError(err) || isDeviceOffline()) {
+          return {
+            ok: false,
+            error: 'You are offline — reconnect to send emails.',
+          };
+        }
         return {
           ok: false,
-          error:
-            err instanceof Error
-              ? err.name === 'TimeoutError' || err.name === 'AbortError'
-                ? 'Request timed out while sending email'
-                : err.message
-              : 'Failed to send email',
+          error: err instanceof Error ? err.message : 'Failed to send email',
         };
       }
     },
-    [activeEmail, savedEmails, getAuthAccessToken, showToast]
+    [isOnline, activeEmail, savedEmails, getAuthAccessToken, showToast]
   );
 
   useEffect(() => {
+    if (!isOnline || isDeviceOffline()) return;
     void loadServices();
     void loadLowestDeals();
     void (async () => {
@@ -4447,6 +4461,14 @@ export default function App() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Automatically activate live Numbers prices when owner unlocks Numbers while online
+  useEffect(() => {
+    if (!isOnline || isDeviceOffline() || numbersLock.locked) return;
+    setAcquireError(null);
+    void loadServices();
+    void loadLowestDeals(true);
+  }, [isOnline, numbersLock.locked, loadServices, loadLowestDeals]);
 
   const handleDeleteEmailAccount = useCallback(
     (address: string) => {
@@ -4486,7 +4508,7 @@ export default function App() {
 
   // Sync user's saved mailboxes when signed in (strictly scoped to authUser.id)
   useEffect(() => {
-    if (!authUser || emailScopeId !== authUser.id) return;
+    if (!isOnline || !authUser || emailScopeId !== authUser.id) return;
     let active = true;
     void (async () => {
       try {
@@ -4524,19 +4546,20 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [authUser, emailScopeId, emailDomain, getAuthAccessToken]);
+  }, [isOnline, authUser, emailScopeId, emailDomain, getAuthAccessToken]);
 
-  // Fetch inbox immediately when active email changes
+  // Fetch inbox immediately when active email changes (only when online)
   useEffect(() => {
+    if (!isOnline) return;
     if (activeEmail && lastFetchedAddressRef.current !== activeEmail.address.toLowerCase()) {
       knownEmailMsgIdsRef.current = new Set();
       void refreshEmailInbox(activeEmail, false);
     }
-  }, [activeEmail, refreshEmailInbox]);
+  }, [isOnline, activeEmail, refreshEmailInbox]);
 
   // 1. Supabase Realtime INSERT subscription filtered for the active mailbox (auto-reconnects cleanly & never blocks HTTPS sync)
   useEffect(() => {
-    if (!autoRefresh || !activeEmail?.address || !authUser?.id) {
+    if (!isOnline || !autoRefresh || !activeEmail?.address || !authUser?.id) {
       setSupabaseRealtimeConnected(false);
       return;
     }
@@ -4639,7 +4662,7 @@ export default function App() {
     const isLocalHost =
       typeof window !== 'undefined' &&
       (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-    if (!isLocalHost || !autoRefresh || activeTab !== 'home' || !activeEmail) {
+    if (!isOnline || !isLocalHost || !autoRefresh || activeTab !== 'home' || !activeEmail) {
       setEmailStreamConnected(false);
       return;
     }
@@ -4674,23 +4697,25 @@ export default function App() {
       es.close();
       setEmailStreamConnected(false);
     };
-  }, [autoRefresh, activeTab, activeEmail?.address, activeEmail?.token, applyInboxSnapshot]);
+  }, [isOnline, autoRefresh, activeTab, activeEmail?.address, activeEmail?.token, applyInboxSnapshot]);
 
   // 3. Lightweight HTTPS live sync (2.5s on Home, 5s across other tabs so email notifications fire even while on Numbers/Profile)
   useEffect(() => {
-    if (!autoRefresh || !activeEmail) return;
+    if (!isOnline || !autoRefresh || !activeEmail) return;
     if (lastFetchedAddressRef.current === activeEmail.address.toLowerCase()) {
       void refreshEmailInbox(activeEmail, true);
     }
     const timer = window.setInterval(
       () => {
-        void refreshEmailInbox(activeEmail, true);
+        if (!isDeviceOffline()) {
+          void refreshEmailInbox(activeEmail, true);
+        }
       },
       activeTab === 'home' ? 2500 : 5000
     );
 
     const handleResume = () => {
-      if (document.visibilityState === 'hidden') return;
+      if (document.visibilityState === 'hidden' || isDeviceOffline()) return;
       void refreshEmailInbox(activeEmail, true);
     };
 
@@ -4704,7 +4729,7 @@ export default function App() {
       window.removeEventListener('pageshow', handleResume);
       document.removeEventListener('visibilitychange', handleResume);
     };
-  }, [autoRefresh, activeTab, activeEmail, refreshEmailInbox]);
+  }, [isOnline, autoRefresh, activeTab, activeEmail, refreshEmailInbox]);
 
   const unreadEmailCount = emailMessages.filter((m) => !m.seen).length;
   const personalHasVisibleMedia = Boolean(
@@ -4780,14 +4805,27 @@ export default function App() {
     };
   }, [authHydrated, personalBgHydrated, mediaVisualReady, isCustomBgActive]);
 
-  // Quietly re-sync wallet, moderation, inbox, and admin telemetry whenever connectivity returns
+  // Quietly pause & clear transient errors offline; re-sync wallet, numbers catalog, moderation, inbox, and admin when back online
   useEffect(() => {
     if (!isOnline) {
       setEmailError(null);
+      setAcquireError(null);
       setAdminError(null);
+      setAdminUsersError(null);
+      setAdminTransfersError(null);
+      setUserTransfersError(null);
+      setAdminTestError(null);
+      setLoadingEmailMessages(false);
+      setCountriesLoading(false);
+      setServicesLoading(false);
+      setLowestDealsLoading(false);
       return;
     }
+    void loadServices();
+    void loadLowestDeals();
     void syncServerWalletBalance();
+    void syncWallpaperSubscription();
+    void syncBadgeSubscription();
     void checkModerationStatus();
     if (activeEmail) {
       void refreshEmailInbox(activeEmail, true);
@@ -4797,7 +4835,11 @@ export default function App() {
     }
   }, [
     isOnline,
+    loadServices,
+    loadLowestDeals,
     syncServerWalletBalance,
+    syncWallpaperSubscription,
+    syncBadgeSubscription,
     checkModerationStatus,
     activeEmail,
     refreshEmailInbox,
@@ -4865,6 +4907,15 @@ export default function App() {
             <AndroidInstallBanner />
             <AndroidAutoInstallModal />
 
+            {!isOnline && (
+              <div className="mx-auto mt-2 w-full max-w-7xl px-3 sm:px-6">
+                <div className="flex items-center justify-center gap-2 rounded-xl border border-[#D4AF37]/35 bg-[#14120D]/90 px-3.5 py-2 text-xs font-bold text-[#F5D77A] shadow-sm backdrop-blur-md">
+                  <WifiOff className="h-3.5 w-3.5 shrink-0 text-[#D4AF37]" />
+                  <span>You&apos;re offline — showing saved data until connection returns</span>
+                </div>
+              </div>
+            )}
+
             <PhoneNotificationAccessBanner
               userId={walletUserId}
               email={authUser?.email || activeEmail?.address || null}
@@ -4886,10 +4937,10 @@ export default function App() {
           null
         }
         badgeColor={
-          isOwnerAdmin
-            ? 'gold'
-            : badgeState?.active && badgeState.badgeColor
-              ? badgeState.badgeColor
+          badgeState?.paidActive && badgeState.badgeColor
+            ? badgeState.badgeColor
+            : isOwnerAdmin
+              ? 'gold'
               : accountBadgeColor || (isAccountVerified ? 'blue' : null)
         }
         activeTab={activeTab}
@@ -4976,29 +5027,18 @@ export default function App() {
           setDepositModalOpen(false);
           setDepositSuggestedAmount(null);
           setDepositIntentLabel(null);
-          try {
-            localStorage.removeItem(STORAGE_KEYS.pendingUnlockIntent);
-          } catch {
-            // ignore
-          }
         }}
         onCreditSuccess={(creditedAmount, message, serverBalance) => {
-          let nextBalance = walletBalance + creditedAmount;
           if (typeof serverBalance === 'number') {
-            nextBalance = serverBalance;
             setWalletBalance(serverBalance);
           } else {
-            setWalletBalance((prev) => {
-              nextBalance = prev + creditedAmount;
-              return nextBalance;
-            });
+            setWalletBalance((prev) => prev + creditedAmount);
           }
           showToast(message);
           void fetchUserTransfers();
           if (isOwnerAdmin) {
             void fetchAdminTransfers();
           }
-          void fulfillPendingUnlockIntent(nextBalance);
         }}
       />
 
@@ -5165,6 +5205,7 @@ export default function App() {
       <main className={isBackgroundHidden ? 'hidden' : 'app-scroll-region mx-auto flex-1 min-h-0 w-full max-w-7xl px-3 pb-4 pt-3 sm:px-6 sm:pt-5'}>
         {activeTab === 'home' && (
           <HomeEmailTab
+            isOnline={isOnline}
             emailDomain={emailDomain}
             isOwnerAdmin={isOwnerAdmin}
             numbersLocked={Boolean(numbersLock.locked)}
@@ -5286,6 +5327,7 @@ export default function App() {
           <SmsTab
             fiveSimConfigured={fiveSimConfigured}
             grizzlyConfigured={grizzlyConfigured}
+            isOnline={isOnline}
             numbersLocked={Boolean(numbersLock.locked)}
             numbersLockMessage={numbersLock.message}
             services={services}
@@ -5400,13 +5442,15 @@ export default function App() {
               isAccountVerified || (badgeState?.active && badgeState?.badgeColor)
             )}
             badgeColor={
-              isOwnerAdmin
-                ? 'gold'
-                : badgeState?.active && badgeState.badgeColor
-                  ? badgeState.badgeColor
-                  : accountBadgeColor || (isAccountVerified ? 'blue' : null)
+              badgeState?.paidActive && badgeState.badgeColor
+                ? badgeState.badgeColor
+                : isOwnerAdmin
+                  ? 'gold'
+                  : badgeState?.active && badgeState.badgeColor
+                    ? badgeState.badgeColor
+                    : accountBadgeColor || (isAccountVerified ? 'blue' : null)
             }
-            badgeSubscription={badgeState?.subscription ?? null}
+            badgeSubscription={badgeState?.paidActive ? badgeState.subscription ?? null : null}
             onOpenBadgeModal={() => {
               void syncBadgeSubscription();
               setBadgeModalOpen(true);
@@ -5531,7 +5575,7 @@ export default function App() {
             isWallpaperPaidActive={isWallpaperPaidActive}
             wallpaperPickerRequestToken={wallpaperPickerRequestToken}
             onOpenWallpaperPaywall={(opts) => {
-              setWallpaperModalInitialTier(opts?.initialPlanTier || 'pro');
+              setWallpaperModalInitialTier(opts?.initialPlanTier);
               pendingPickerAfterPayRef.current = Boolean(opts?.openPickerAfterPay);
               void syncWallpaperSubscription();
               setWallpaperModalOpen(true);
@@ -5571,6 +5615,7 @@ export default function App() {
     <WallpaperSubscriptionModal
       open={wallpaperModalOpen}
       isAuthenticated={isAuthenticated}
+      isOwnerAdmin={isOwnerAdmin}
       walletBalance={walletBalance}
       subscriptionState={wallpaperSub}
       initialPlanTier={wallpaperModalInitialTier}
@@ -5586,9 +5631,9 @@ export default function App() {
           setWallpaperModalOpen(true);
         });
       }}
-      onOpenTopUp={(suggestedAmount, unlockIntent) => {
+      onOpenTopUp={(suggestedAmount, hintLabel) => {
         setWallpaperModalOpen(false);
-        openDepositWithIntent(suggestedAmount, unlockIntent);
+        openDepositWithIntent(suggestedAmount, hintLabel);
       }}
       onSubscriptionActivated={(nextState, newWalletBalance, openPickerImmediately) => {
         applyWallpaperSubPayload(nextState);
@@ -5603,6 +5648,13 @@ export default function App() {
         if (shouldOpenPicker) {
           setWallpaperPickerRequestToken((prev) => prev + 1);
         }
+      }}
+      onUploadNow={() => {
+        setWallpaperModalOpen(false);
+        pendingPickerAfterPayRef.current = false;
+        setActiveTab('profile');
+        setProfileInitialSubTab('account');
+        setWallpaperPickerRequestToken((prev) => prev + 1);
       }}
       onShowToast={showToast}
     />
@@ -5627,9 +5679,9 @@ export default function App() {
           setBadgeModalOpen(true);
         });
       }}
-      onOpenTopUp={(suggestedAmount, unlockIntent) => {
+      onOpenTopUp={(suggestedAmount, hintLabel) => {
         setBadgeModalOpen(false);
-        openDepositWithIntent(suggestedAmount, unlockIntent);
+        openDepositWithIntent(suggestedAmount, hintLabel);
       }}
       onBadgeActivated={(nextState, newWalletBalance) => {
         applyBadgeStatePayload(nextState);

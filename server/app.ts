@@ -1554,13 +1554,20 @@ async function getAvailableNumberServices(): Promise<CleanServiceOption[]> {
 function sanitizeNumberApiError(rawMsg: string): string {
   const lower = rawMsg.toLowerCase();
   if (lower.includes('not enough') || lower.includes('balance') || lower.includes('no_balance')) {
-    return 'Number service quota reached on your backend account. Please check your account funding.';
+    return 'Number service is temporarily busy right now. Please try the other provider or try again shortly.';
   }
   if (lower.includes('no free phones') || lower.includes('out of stock') || lower.includes('no_numbers')) {
     return 'No numbers are currently available for this country and app. Try another provider or country.';
   }
-  if (lower.includes('unauthorized') || lower.includes('token') || lower.includes('401') || lower.includes('bad_key') || lower.includes('no_key')) {
-    return 'Backend number key could not authenticate. Verify your API key environment variable.';
+  if (
+    lower.includes('unauthorized') ||
+    lower.includes('token') ||
+    lower.includes('401') ||
+    lower.includes('bad_key') ||
+    lower.includes('no_key') ||
+    lower.includes('api_key')
+  ) {
+    return 'Number service is temporarily unavailable right now. Please try the other provider or try again shortly.';
   }
   if (lower.includes('bad country') || lower.includes('bad product') || lower.includes('bad_service') || lower.includes('bad_action')) {
     return 'This country or app selection is unavailable right now.';
@@ -3165,15 +3172,21 @@ export function createApiApp() {
   const globalBgEmitter = new EventEmitter();
   globalBgEmitter.setMaxListeners(1000);
 
+  let cachedMediaStorageDir: string | null = null;
   function getMediaStorageDir(): string {
+    if (cachedMediaStorageDir) return cachedMediaStorageDir;
     const publicBg = path.resolve(process.cwd(), 'public', 'backgrounds');
     try {
       fs.mkdirSync(publicBg, { recursive: true });
+      fs.accessSync(publicBg, fs.constants.W_OK);
+      cachedMediaStorageDir = publicBg;
       return publicBg;
     } catch {
       const preferred = path.resolve(process.cwd(), '.veribox-media');
       try {
         fs.mkdirSync(preferred, { recursive: true });
+        fs.accessSync(preferred, fs.constants.W_OK);
+        cachedMediaStorageDir = preferred;
         return preferred;
       } catch {
         const fallback = '/tmp/veribox-media';
@@ -3182,9 +3195,26 @@ export function createApiApp() {
         } catch {
           // ignore
         }
+        cachedMediaStorageDir = fallback;
         return fallback;
       }
     }
+  }
+
+  function withTimeoutPromise<T, F = T>(
+    promise: PromiseLike<T>,
+    timeoutMs: number,
+    fallbackValue: F
+  ): Promise<T | F> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race<T | F>([
+      Promise.resolve(promise),
+      new Promise<F>((resolve) => {
+        timer = setTimeout(() => resolve(fallbackValue), timeoutMs);
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
   }
 
   function getAllMediaCandidateDirs(): string[] {
@@ -3946,16 +3976,20 @@ export function createApiApp() {
     const sb = getSupabaseServerClient();
     if (sb) {
       try {
-        await sb.from('user_moderation').upsert(
-          {
-            user_id: `wallpaper_sub:${sub.userId}`,
-            email: sub.email,
-            status: 'meta',
-            reason: JSON.stringify(sub),
-            updated_by: sub.email || sub.userId,
-            updated_at: sub.updatedAt,
-          },
-          { onConflict: 'user_id' }
+        await withTimeoutPromise(
+          sb.from('user_moderation').upsert(
+            {
+              user_id: `wallpaper_sub:${sub.userId}`,
+              email: sub.email,
+              status: 'meta',
+              reason: JSON.stringify(sub),
+              updated_by: sub.email || sub.userId,
+              updated_at: sub.updatedAt,
+            },
+            { onConflict: 'user_id' }
+          ),
+          3000,
+          { error: null } as unknown
         );
       } catch {
         // non-blocking
@@ -4063,10 +4097,24 @@ export function createApiApp() {
     discountPercent: number;
   }
 
+  interface ServerOwnedBadgeColorRecord {
+    badgeColor: ServerVerifiedBadgeColor;
+    billingPeriod: ServerBadgeBillingPeriod;
+    amountNgn: number;
+    startedAt: string;
+    expiresAt: string;
+    durationDays: number;
+    paymentMethod: 'paystack' | 'wallet' | 'owner_grant';
+    reference: string;
+    updatedAt: string;
+  }
+
   interface ServerVerifiedBadgeSubscription {
     userId: string;
     email: string | null;
     badgeColor: ServerVerifiedBadgeColor;
+    activeColor?: ServerVerifiedBadgeColor;
+    ownedColors?: Partial<Record<ServerVerifiedBadgeColor, ServerOwnedBadgeColorRecord>>;
     billingPeriod: ServerBadgeBillingPeriod;
     amountNgn: number;
     startedAt: string;
@@ -4080,6 +4128,81 @@ export function createApiApp() {
   const verifiedBadgesMap = new Map<string, ServerVerifiedBadgeSubscription>();
   const processedBadgeRefs = new Set<string>();
 
+  function normalizeServerBadgeSubscription(
+    raw: ServerVerifiedBadgeSubscription
+  ): ServerVerifiedBadgeSubscription {
+    const owned: Partial<Record<ServerVerifiedBadgeColor, ServerOwnedBadgeColorRecord>> = {};
+    if (raw.ownedColors && typeof raw.ownedColors === 'object') {
+      for (const c of ['blue', 'gold', 'red'] as ServerVerifiedBadgeColor[]) {
+        const entry = raw.ownedColors[c];
+        if (entry && entry.expiresAt) {
+          owned[c] = {
+            badgeColor: c,
+            billingPeriod: entry.billingPeriod === 'yearly' ? 'yearly' : 'monthly',
+            amountNgn: Number(entry.amountNgn) || 0,
+            startedAt: String(entry.startedAt || raw.startedAt || raw.updatedAt),
+            expiresAt: String(entry.expiresAt),
+            durationDays: Number(entry.durationDays) || 30,
+            paymentMethod:
+              entry.paymentMethod === 'wallet' || entry.paymentMethod === 'owner_grant'
+                ? entry.paymentMethod
+                : 'paystack',
+            reference: String(entry.reference || raw.reference || ''),
+            updatedAt: String(entry.updatedAt || raw.updatedAt || new Date().toISOString()),
+          };
+        }
+      }
+    }
+
+    const legacyColor = normalizeBadgeColor(raw.activeColor || raw.badgeColor);
+    if (Object.keys(owned).length === 0 && raw.expiresAt) {
+      owned[legacyColor] = {
+        badgeColor: legacyColor,
+        billingPeriod: raw.billingPeriod === 'yearly' ? 'yearly' : 'monthly',
+        amountNgn: Number(raw.amountNgn) || 0,
+        startedAt: String(raw.startedAt || raw.updatedAt || new Date().toISOString()),
+        expiresAt: String(raw.expiresAt),
+        durationDays: Number(raw.durationDays) || 30,
+        paymentMethod:
+          raw.paymentMethod === 'wallet' || raw.paymentMethod === 'owner_grant'
+            ? raw.paymentMethod
+            : 'paystack',
+        reference: String(raw.reference || ''),
+        updatedAt: String(raw.updatedAt || new Date().toISOString()),
+      };
+    }
+
+    const nowMs = Date.now();
+    const preferred = owned[legacyColor];
+    const firstActive = (['blue', 'gold', 'red'] as ServerVerifiedBadgeColor[])
+      .map((c) => owned[c])
+      .find((entry) => entry && Date.parse(entry.expiresAt) > nowMs);
+    const chosenEntry =
+      (preferred && Date.parse(preferred.expiresAt) > nowMs ? preferred : null) ||
+      firstActive ||
+      preferred ||
+      owned.blue ||
+      owned.gold ||
+      owned.red;
+
+    const effectiveColor = chosenEntry?.badgeColor || legacyColor;
+    return {
+      userId: raw.userId,
+      email: raw.email || null,
+      badgeColor: effectiveColor,
+      activeColor: effectiveColor,
+      ownedColors: owned,
+      billingPeriod: chosenEntry?.billingPeriod || raw.billingPeriod || 'monthly',
+      amountNgn: chosenEntry?.amountNgn ?? raw.amountNgn ?? 0,
+      startedAt: chosenEntry?.startedAt || raw.startedAt,
+      expiresAt: chosenEntry?.expiresAt || raw.expiresAt,
+      durationDays: chosenEntry?.durationDays || raw.durationDays || 30,
+      paymentMethod: chosenEntry?.paymentMethod || raw.paymentMethod || 'wallet',
+      reference: chosenEntry?.reference || raw.reference || '',
+      updatedAt: chosenEntry?.updatedAt || raw.updatedAt || new Date().toISOString(),
+    };
+  }
+
   function loadInitialVerifiedBadges(): void {
     try {
       const cfgPath = path.join(getMediaStorageDir(), 'verified-badges.json');
@@ -4090,15 +4213,12 @@ export function createApiApp() {
       >;
       if (!raw || typeof raw !== 'object') return;
       for (const [uid, record] of Object.entries(raw)) {
-        if (uid && record && record.expiresAt) {
-          verifiedBadgesMap.set(uid, record);
-          if (record.reference) processedBadgeRefs.add(record.reference);
-          if (Date.parse(record.expiresAt) > Date.now()) {
-            verifiedUsersSet.set(uid, {
-              email: record.email || null,
-              badgeColor: record.badgeColor,
-              updatedAt: Date.now(),
-            });
+        if (uid && record && (record.expiresAt || record.ownedColors)) {
+          const normalized = normalizeServerBadgeSubscription({ ...record, userId: uid });
+          verifiedBadgesMap.set(uid, normalized);
+          if (normalized.reference) processedBadgeRefs.add(normalized.reference);
+          for (const owned of Object.values(normalized.ownedColors || {})) {
+            if (owned?.reference) processedBadgeRefs.add(owned.reference);
           }
         }
       }
@@ -4199,15 +4319,14 @@ export function createApiApp() {
   async function persistVerifiedBadgeSubscription(
     sub: ServerVerifiedBadgeSubscription
   ): Promise<void> {
-    verifiedBadgesMap.set(sub.userId, sub);
-    if (sub.reference) processedBadgeRefs.add(sub.reference);
-    verifiedUsersSet.set(sub.userId, {
-      email: sub.email,
-      badgeColor: sub.badgeColor,
-      updatedAt: Date.now(),
-    });
-    strictModerationUserMap.delete(sub.userId);
-    if (sub.email) bannedEmailsSet.delete(sub.email);
+    const normalized = normalizeServerBadgeSubscription(sub);
+    verifiedBadgesMap.set(normalized.userId, normalized);
+    if (normalized.reference) processedBadgeRefs.add(normalized.reference);
+    for (const owned of Object.values(normalized.ownedColors || {})) {
+      if (owned?.reference) processedBadgeRefs.add(owned.reference);
+    }
+    strictModerationUserMap.delete(normalized.userId);
+    if (normalized.email) bannedEmailsSet.delete(normalized.email);
 
     try {
       const cfgPath = path.join(getMediaStorageDir(), 'verified-badges.json');
@@ -4220,43 +4339,21 @@ export function createApiApp() {
     const sb = getSupabaseServerClient();
     if (sb) {
       try {
-        await Promise.all([
+        await withTimeoutPromise(
           sb.from('user_moderation').upsert(
             {
-              user_id: `badge_sub:${sub.userId}`,
-              email: sub.email,
+              user_id: `badge_sub:${normalized.userId}`,
+              email: normalized.email,
               status: 'meta',
-              reason: JSON.stringify(sub),
-              updated_by: sub.email || sub.userId,
-              updated_at: sub.updatedAt,
+              reason: JSON.stringify(normalized),
+              updated_by: normalized.email || normalized.userId,
+              updated_at: normalized.updatedAt,
             },
             { onConflict: 'user_id' }
           ),
-          sb.from('user_moderation').upsert(
-            {
-              user_id: sub.userId,
-              email: sub.email,
-              status: 'verified',
-              reason: `badge:${sub.badgeColor}`,
-              updated_by: 'paystack-auto-verify',
-              updated_at: sub.updatedAt,
-            },
-            { onConflict: 'user_id' }
-          ),
-        ]);
-
-        const { data: userLookup } = await sb.auth.admin.getUserById(sub.userId);
-        if (userLookup?.user) {
-          await sb.auth.admin.updateUserById(sub.userId, {
-            email_confirm: true,
-            ban_duration: 'none',
-            app_metadata: {
-              ...(userLookup.user.app_metadata || {}),
-              account_status: 'verified',
-              badge_color: sub.badgeColor,
-            },
-          });
-        }
+          3000,
+          { error: null } as unknown
+        );
       } catch {
         // non-blocking
       }
@@ -4272,27 +4369,52 @@ export function createApiApp() {
     reference: string;
   }): Promise<{ alreadyProcessed: boolean; subscription: ServerVerifiedBadgeSubscription }> {
     const userId = params.userId.trim();
-    const existing = verifiedBadgesMap.get(userId) || null;
+    const rawExisting = verifiedBadgesMap.get(userId) || null;
+    const existing = rawExisting ? normalizeServerBadgeSubscription(rawExisting) : null;
+
     if (params.reference && processedBadgeRefs.has(params.reference) && existing) {
       return { alreadyProcessed: true, subscription: existing };
     }
 
     const quote = getVerifiedBadgeQuote(params.badgeColor, params.billingPeriod);
     const nowMs = Date.now();
-    const existingExpiresMs = existing?.expiresAt ? Date.parse(existing.expiresAt) : 0;
-    const isCurrentlyActive = Number.isFinite(existingExpiresMs) && existingExpiresMs > nowMs;
-    const baseStartMs = isCurrentlyActive ? existingExpiresMs : nowMs;
+    const existingColorEntry = existing?.ownedColors?.[quote.badgeColor] || null;
+    const existingColorExpiresMs = existingColorEntry?.expiresAt
+      ? Date.parse(existingColorEntry.expiresAt)
+      : 0;
+    const isColorActive =
+      Number.isFinite(existingColorExpiresMs) && existingColorExpiresMs > nowMs;
+    const baseStartMs = isColorActive ? existingColorExpiresMs : nowMs;
     const nextExpiresMs = baseStartMs + quote.durationDays * 86_400_000;
     const nowIso = new Date(nowMs).toISOString();
+
+    const nextColorEntry: ServerOwnedBadgeColorRecord = {
+      badgeColor: quote.badgeColor,
+      billingPeriod: quote.billingPeriod,
+      amountNgn: quote.amountNgn,
+      startedAt: isColorActive && existingColorEntry?.startedAt ? existingColorEntry.startedAt : nowIso,
+      expiresAt: new Date(nextExpiresMs).toISOString(),
+      durationDays: quote.durationDays,
+      paymentMethod: params.paymentMethod,
+      reference: params.reference,
+      updatedAt: nowIso,
+    };
+
+    const nextOwnedColors: Partial<Record<ServerVerifiedBadgeColor, ServerOwnedBadgeColorRecord>> = {
+      ...(existing?.ownedColors || {}),
+      [quote.badgeColor]: nextColorEntry,
+    };
 
     const record: ServerVerifiedBadgeSubscription = {
       userId,
       email: params.email ? params.email.trim().toLowerCase() : existing?.email ?? null,
       badgeColor: quote.badgeColor,
+      activeColor: quote.badgeColor,
+      ownedColors: nextOwnedColors,
       billingPeriod: quote.billingPeriod,
       amountNgn: quote.amountNgn,
-      startedAt: isCurrentlyActive && existing?.startedAt ? existing.startedAt : nowIso,
-      expiresAt: new Date(nextExpiresMs).toISOString(),
+      startedAt: nextColorEntry.startedAt,
+      expiresAt: nextColorEntry.expiresAt,
       durationDays: quote.durationDays,
       paymentMethod: params.paymentMethod,
       reference: params.reference,
@@ -4303,33 +4425,117 @@ export function createApiApp() {
     return { alreadyProcessed: false, subscription: record };
   }
 
+  async function selectOwnedVerifiedBadgeColor(params: {
+    userId: string;
+    email?: string | null;
+    badgeColor: ServerVerifiedBadgeColor;
+  }): Promise<
+    | { ok: true; subscription: ServerVerifiedBadgeSubscription }
+    | { ok: false; error: string }
+  > {
+    const userId = params.userId.trim();
+    const rawExisting = verifiedBadgesMap.get(userId) || null;
+    const existing = rawExisting ? normalizeServerBadgeSubscription(rawExisting) : null;
+    const color = normalizeBadgeColor(params.badgeColor);
+    const ownedEntry = existing?.ownedColors?.[color] || null;
+    const expiresMs = ownedEntry?.expiresAt ? Date.parse(ownedEntry.expiresAt) : 0;
+
+    if (!ownedEntry || !Number.isFinite(expiresMs) || expiresMs <= Date.now()) {
+      return {
+        ok: false,
+        error: `Please purchase ${getVerifiedBadgeQuote(color, 'monthly').badgeLabel} first — this badge color has not been bought or has expired.`,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const updated: ServerVerifiedBadgeSubscription = {
+      ...existing!,
+      email: params.email ? params.email.trim().toLowerCase() : existing?.email ?? null,
+      badgeColor: color,
+      activeColor: color,
+      billingPeriod: ownedEntry.billingPeriod,
+      amountNgn: ownedEntry.amountNgn,
+      startedAt: ownedEntry.startedAt,
+      expiresAt: ownedEntry.expiresAt,
+      durationDays: ownedEntry.durationDays,
+      paymentMethod: ownedEntry.paymentMethod,
+      reference: ownedEntry.reference,
+      updatedAt: nowIso,
+    };
+
+    await persistVerifiedBadgeSubscription(updated);
+    return { ok: true, subscription: updated };
+  }
+
   function buildVerifiedBadgeStatusResponse(
     userId: string | null,
     email: string | null
   ) {
     const serverNow = Date.now();
     const isOwner = Boolean(email && email.trim().toLowerCase() === OWNER_ADMIN_EMAIL);
-    const sub = userId ? verifiedBadgesMap.get(userId) || null : null;
-    const expiresMs = sub?.expiresAt ? Date.parse(sub.expiresAt) : 0;
-    const subActive = Boolean(sub && Number.isFinite(expiresMs) && expiresMs > serverNow);
-    const subExpired = Boolean(sub && (!Number.isFinite(expiresMs) || expiresMs <= serverNow));
-    const verifiedEntry = userId ? verifiedUsersSet.get(userId) : undefined;
-    const isVerified = Boolean(isOwner || subActive || verifiedEntry);
+    const rawSub = userId ? verifiedBadgesMap.get(userId) || null : null;
+    const sub = rawSub ? normalizeServerBadgeSubscription(rawSub) : null;
+
+    const ownedColors: Partial<Record<ServerVerifiedBadgeColor, ServerOwnedBadgeColorRecord>> = {};
+    const activeColors: ServerVerifiedBadgeColor[] = [];
+
+    if (sub?.ownedColors) {
+      for (const c of ['blue', 'gold', 'red'] as ServerVerifiedBadgeColor[]) {
+        const entry = sub.ownedColors[c];
+        if (entry && entry.expiresAt) {
+          ownedColors[c] = entry;
+          const expMs = Date.parse(entry.expiresAt);
+          if (Number.isFinite(expMs) && expMs > serverNow) {
+            activeColors.push(c);
+          }
+        }
+      }
+    }
+
+    const subActive = activeColors.length > 0;
+    const subExpired = !subActive && Object.keys(ownedColors).length > 0;
+    const preferredPaidColor = sub?.activeColor || sub?.badgeColor || 'blue';
+    const equippedPaidColor: ServerVerifiedBadgeColor | null = subActive
+      ? activeColors.includes(preferredPaidColor)
+        ? preferredPaidColor
+        : activeColors[0]
+      : null;
+
+    const effectiveSub: ServerVerifiedBadgeSubscription | null =
+      sub && equippedPaidColor && ownedColors[equippedPaidColor]
+        ? {
+            ...sub,
+            badgeColor: equippedPaidColor,
+            activeColor: equippedPaidColor,
+            ownedColors,
+            billingPeriod: ownedColors[equippedPaidColor]!.billingPeriod,
+            amountNgn: ownedColors[equippedPaidColor]!.amountNgn,
+            startedAt: ownedColors[equippedPaidColor]!.startedAt,
+            expiresAt: ownedColors[equippedPaidColor]!.expiresAt,
+            durationDays: ownedColors[equippedPaidColor]!.durationDays,
+            paymentMethod: ownedColors[equippedPaidColor]!.paymentMethod,
+            reference: ownedColors[equippedPaidColor]!.reference,
+          }
+        : sub
+          ? { ...sub, ownedColors }
+          : null;
+
+    const manualVerifiedEntry = userId ? verifiedUsersSet.get(userId) : undefined;
+    const isVerified = Boolean(isOwner || subActive || manualVerifiedEntry);
     const badgeColor: ServerVerifiedBadgeColor | null = isOwner
-      ? subActive && sub
-        ? sub.badgeColor
-        : 'gold'
-      : subActive && sub
-        ? sub.badgeColor
-        : verifiedEntry?.badgeColor || (verifiedEntry ? 'blue' : null);
+      ? equippedPaidColor || 'gold'
+      : equippedPaidColor || manualVerifiedEntry?.badgeColor || (manualVerifiedEntry ? 'blue' : null);
 
     return {
       active: Boolean(subActive || isOwner),
-      expired: Boolean(subExpired && !verifiedEntry),
+      paidActive: subActive,
+      expired: Boolean(subExpired && !manualVerifiedEntry),
       isVerified,
       badgeColor,
+      activeColors,
+      ownedColors,
       userId,
-      subscription: sub,
+      subscription: effectiveSub,
       serverNow,
       paystackConfigured: Boolean(getPaystackSecretKey()),
       plans: getAllVerifiedBadgeQuotes(),
@@ -4872,17 +5078,165 @@ export function createApiApp() {
     }
   }
 
+  let moderationHydrateInFlight: Promise<void> | null = null;
+
+  async function hydrateUserSubAndModerationFromDb(
+    userId: string | null,
+    email: string | null
+  ): Promise<void> {
+    const sb = getSupabaseServerClient();
+    if (!sb) return;
+    const keys: string[] = [];
+    if (userId) {
+      keys.push(userId, `badge_sub:${userId}`, `wallpaper_sub:${userId}`);
+    }
+    const cleanEmail = email ? email.trim().toLowerCase() : '';
+    if (cleanEmail && cleanEmail !== OWNER_ADMIN_EMAIL) {
+      keys.push(`email:${cleanEmail}`);
+    }
+    if (keys.length === 0) return;
+
+    try {
+      const result = await withTimeoutPromise(
+        sb
+          .from('user_moderation')
+          .select('user_id, email, status, reason, updated_by, updated_at')
+          .in('user_id', keys),
+        2500,
+        { data: null, error: new Error('timeout') } as { data: null; error: Error }
+      );
+      if (result.error || !Array.isArray(result.data)) return;
+
+      for (const row of result.data) {
+        const r = row as {
+          user_id?: string | null;
+          email?: string | null;
+          status?: string | null;
+          reason?: string | null;
+          updated_by?: string | null;
+          updated_at?: string | null;
+        };
+        const uid = String(r.user_id || '').trim();
+        const rowEmail = String(r.email || '').trim().toLowerCase();
+        const status = String(r.status || 'active').toLowerCase() as ModerationStatusValue;
+        const reason = r.reason ? String(r.reason) : null;
+        const updatedBy = String(r.updated_by || '').trim().toLowerCase();
+
+        if (uid.startsWith('wallpaper_sub:') && reason) {
+          try {
+            const parsed = JSON.parse(reason) as ServerWallpaperSubscription;
+            const targetUserId = (parsed?.userId || uid.slice(14)).trim();
+            if (targetUserId && parsed?.expiresAt) {
+              const prev = wallpaperSubscriptionsMap.get(targetUserId);
+              const prevUpdated = prev?.updatedAt ? Date.parse(prev.updatedAt) : 0;
+              const nextUpdated = parsed.updatedAt ? Date.parse(parsed.updatedAt) : 0;
+              if (!prev || nextUpdated >= prevUpdated) {
+                wallpaperSubscriptionsMap.set(targetUserId, { ...parsed, userId: targetUserId });
+              }
+              if (parsed.reference) processedWallpaperRefs.add(parsed.reference);
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+
+        if (uid.startsWith('badge_sub:') && reason) {
+          try {
+            const parsed = JSON.parse(reason) as ServerVerifiedBadgeSubscription;
+            const targetUserId = (parsed?.userId || uid.slice(10)).trim();
+            if (targetUserId && (parsed?.expiresAt || parsed?.ownedColors)) {
+              const normalized = normalizeServerBadgeSubscription({ ...parsed, userId: targetUserId });
+              const prev = verifiedBadgesMap.get(targetUserId);
+              const prevUpdated = prev?.updatedAt ? Date.parse(prev.updatedAt) : 0;
+              const nextUpdated = normalized.updatedAt ? Date.parse(normalized.updatedAt) : 0;
+              if (!prev || nextUpdated >= prevUpdated) {
+                verifiedBadgesMap.set(targetUserId, normalized);
+              }
+              if (normalized.reference) processedBadgeRefs.add(normalized.reference);
+              for (const owned of Object.values(normalized.ownedColors || {})) {
+                if (owned?.reference) processedBadgeRefs.add(owned.reference);
+              }
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+
+        if (cleanEmail === OWNER_ADMIN_EMAIL || rowEmail === OWNER_ADMIN_EMAIL) continue;
+
+        if (uid.startsWith('email:')) {
+          const emVal = (uid.slice(6) || rowEmail).trim().toLowerCase();
+          if (status === 'banned' && emVal) {
+            bannedEmailsSet.set(emVal, {
+              id: uid,
+              targetType: 'email',
+              targetValue: emVal,
+              reason,
+              strict: true,
+              bannedBy: r.updated_by || null,
+              createdAt: r.updated_at || new Date().toISOString(),
+            });
+          } else if (emVal) {
+            bannedEmailsSet.delete(emVal);
+          }
+          continue;
+        }
+
+        if (uid === userId) {
+          if (status === 'verified') {
+            if (updatedBy === 'paystack-auto-verify') {
+              verifiedUsersSet.delete(uid);
+              continue;
+            }
+            const parsedColor = extractBadgeColorFromReason(reason) || 'blue';
+            verifiedUsersSet.set(uid, {
+              email: rowEmail || null,
+              badgeColor: parsedColor,
+              updatedAt: Date.now(),
+            });
+            strictModerationUserMap.delete(uid);
+            if (rowEmail) bannedEmailsSet.delete(rowEmail);
+          } else if (['banned', 'suspended', 'restricted'].includes(status)) {
+            verifiedUsersSet.delete(uid);
+            strictModerationUserMap.set(uid, {
+              status,
+              reason,
+              strict: status === 'banned',
+              email: rowEmail || null,
+              bannedAt: r.updated_at || new Date().toISOString(),
+              updatedAt: Date.now(),
+            });
+          } else {
+            verifiedUsersSet.delete(uid);
+            strictModerationUserMap.delete(uid);
+          }
+        }
+      }
+    } catch {
+      // non-blocking
+    }
+  }
+
   async function hydrateModerationFromDb(force = false): Promise<void> {
-    if (!force && Date.now() - moderationDbHydratedAt < 1500) return;
+    if (!force && Date.now() - moderationDbHydratedAt < 15_000) return;
+    if (moderationHydrateInFlight) return moderationHydrateInFlight;
     moderationDbHydratedAt = Date.now();
     const sb = getSupabaseServerClient();
     if (!sb) return;
-    try {
-      const { data, error } = await sb
-        .from('user_moderation')
-        .select('user_id, email, status, reason, updated_by, updated_at')
-        .not('user_id', 'like', 'global_bg:media:%');
-      if (error || !Array.isArray(data)) return;
+    moderationHydrateInFlight = (async () => {
+      try {
+        const res = await withTimeoutPromise(
+          sb
+            .from('user_moderation')
+            .select('user_id, email, status, reason, updated_by, updated_at')
+            .not('user_id', 'like', 'global_bg:media:%'),
+          3500,
+          { data: null, error: new Error('timeout') } as { data: null; error: Error }
+        );
+        const { data, error } = res;
+        if (error || !Array.isArray(data)) return;
       for (const row of data) {
         const r = row as {
           user_id?: string | null;
@@ -5007,7 +5361,6 @@ export function createApiApp() {
                     : new Date().toISOString(),
                 slots,
               };
-              void syncAllGlobalMediaFilesFromCloud(sb);
             }
           } catch {
             // ignore
@@ -5112,25 +5465,19 @@ export function createApiApp() {
           try {
             const parsed = JSON.parse(reason) as ServerVerifiedBadgeSubscription;
             const targetUserId = (parsed?.userId || uid.slice(10)).trim();
-            if (targetUserId && parsed?.expiresAt) {
+            if (targetUserId && (parsed?.expiresAt || parsed?.ownedColors)) {
+              const normalized = normalizeServerBadgeSubscription({ ...parsed, userId: targetUserId });
               const prev = verifiedBadgesMap.get(targetUserId);
               const prevUpdated = prev?.updatedAt ? Date.parse(prev.updatedAt) : 0;
-              const nextUpdated = parsed.updatedAt ? Date.parse(parsed.updatedAt) : 0;
+              const nextUpdated = normalized.updatedAt ? Date.parse(normalized.updatedAt) : 0;
               if (!prev || nextUpdated >= prevUpdated) {
-                verifiedBadgesMap.set(targetUserId, {
-                  ...parsed,
-                  userId: targetUserId,
-                });
+                verifiedBadgesMap.set(targetUserId, normalized);
               }
-              if (parsed.reference) {
-                processedBadgeRefs.add(parsed.reference);
+              if (normalized.reference) {
+                processedBadgeRefs.add(normalized.reference);
               }
-              if (Date.parse(parsed.expiresAt) > Date.now()) {
-                verifiedUsersSet.set(targetUserId, {
-                  email: parsed.email || null,
-                  badgeColor: parsed.badgeColor || 'blue',
-                  updatedAt: Date.now(),
-                });
+              for (const owned of Object.values(normalized.ownedColors || {})) {
+                if (owned?.reference) processedBadgeRefs.add(owned.reference);
               }
             }
           } catch {
@@ -5227,10 +5574,13 @@ export function createApiApp() {
         }
 
         if (uid) {
+          const updatedBy = String(r.updated_by || '').trim().toLowerCase();
           if (status === 'verified') {
-            const existingSub = verifiedBadgesMap.get(uid);
-            const parsedColor =
-              extractBadgeColorFromReason(reason) || existingSub?.badgeColor || 'blue';
+            if (updatedBy === 'paystack-auto-verify') {
+              verifiedUsersSet.delete(uid);
+              continue;
+            }
+            const parsedColor = extractBadgeColorFromReason(reason) || 'blue';
             verifiedUsersSet.set(uid, {
               email: email || null,
               badgeColor: parsedColor,
@@ -5266,9 +5616,13 @@ export function createApiApp() {
           }
         }
       }
-    } catch {
-      // Non-blocking fallback to in-memory map
-    }
+      } catch {
+        // Non-blocking fallback to in-memory map
+      } finally {
+        moderationHydrateInFlight = null;
+      }
+    })();
+    return moderationHydrateInFlight;
   }
 
   interface CustomMailboxRecord {
@@ -6272,10 +6626,12 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
 
     let blocked = false;
     const paidBadgeStatus = buildVerifiedBadgeStatusResponse(checkUserId || null, checkEmail);
+    const hasManualOwnerVerify = Boolean(checkUserId && verifiedUsersSet.has(checkUserId));
+    const allowAppMetaVerify = Boolean(
+      lookedUpAccountStatus === 'verified' && !paidBadgeStatus.expired
+    );
     const isVerifiedByOwner = Boolean(
-      (checkUserId && verifiedUsersSet.has(checkUserId)) ||
-        paidBadgeStatus.isVerified ||
-        lookedUpAccountStatus === 'verified'
+      hasManualOwnerVerify || paidBadgeStatus.isVerified || allowAppMetaVerify
     );
     let effStatus: ModerationStatusValue = isVerifiedByOwner ? 'verified' : 'active';
     let reason: string | null = null;
@@ -6394,7 +6750,12 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
   async function assertCallerNotModerated(
     req: express.Request,
     res: express.Response
-  ): Promise<{ ownerUnlimited: boolean; userId?: string; email?: string } | null> {
+  ): Promise<{
+    ownerUnlimited: boolean;
+    userId?: string;
+    email?: string;
+    user: { id: string; email: string; accountStatus: string; bannedUntil: string | null } | null;
+  } | null> {
     const evalResult = await evaluateCallerModeration(req);
     if (evalResult.blocked) {
       res.status(403).json({
@@ -6422,6 +6783,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       ownerUnlimited: evalResult.ownerUnlimited,
       userId: evalResult.user?.id,
       email: evalResult.user?.email,
+      user: evalResult.user,
     };
   }
 
@@ -11295,23 +11657,33 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
   // Wallpaper Pass: Read caller's subscription state + live affordable Naira plan quotes
   app.get('/api/wallpaper/subscription', async (req, res) => {
-    await hydrateModerationFromDb(false);
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     const caller = await getVerifiedSupabaseBearerUser(req);
-    res.json(buildWallpaperStatusResponse(caller?.id ?? null, caller?.email ?? null));
+    const targetUserId = caller?.id || (typeof req.query.userId === 'string' ? req.query.userId.trim() : null);
+    const targetEmail = caller?.email || (typeof req.query.email === 'string' ? req.query.email.trim() : null);
+    await hydrateUserSubAndModerationFromDb(targetUserId, targetEmail);
+    res.json(buildWallpaperStatusResponse(targetUserId, targetEmail));
   });
 
   // Wallpaper Pass: Pay directly from VeriBox Wallet Balance (server-authoritative pricing & atomic debit)
   app.post('/api/wallpaper/subscribe', async (req, res) => {
-    const modCaller = await assertCallerNotModerated(req, res);
-    if (!modCaller) return;
     const caller = await getVerifiedSupabaseBearerUser(req);
     if (!caller) {
       res.status(401).json({ error: 'Please sign in first to unlock your personal Wallpaper Pass.' });
       return;
     }
 
-    await hydrateModerationFromDb(false);
+    await hydrateUserSubAndModerationFromDb(caller.id, caller.email);
+    const clientIp = getRequestClientIp(req);
+    if (
+      caller.email !== OWNER_ADMIN_EMAIL &&
+      ((clientIp && bannedIpsSet.has(clientIp)) ||
+        bannedEmailsSet.has(caller.email) ||
+        strictModerationUserMap.has(caller.id))
+    ) {
+      const modCheck = await assertCallerNotModerated(req, res);
+      if (!modCheck) return;
+    }
 
     const quote = getWallpaperPlanQuote(
       req.body?.planTier,
@@ -11362,7 +11734,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   app.post('/api/wallpaper/checkout', async (req, res) => {
     const modCaller = await assertCallerNotModerated(req, res);
     if (!modCaller) return;
-    const caller = await getVerifiedSupabaseBearerUser(req);
+    const caller = modCaller.user;
     if (!caller) {
       res.status(401).json({ error: 'Please sign in first to unlock your personal Wallpaper Pass.' });
       return;
@@ -11587,24 +11959,60 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   // Verified Badge: Get Status and Plan Quotes
   app.get('/api/badge/subscription', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    await hydrateModerationFromDb(false);
     const caller = await getVerifiedSupabaseBearerUser(req);
     const userId = caller?.id || (typeof req.query.userId === 'string' ? req.query.userId.trim() : null);
     const email = caller?.email || (typeof req.query.email === 'string' ? req.query.email.trim() : null);
+    await hydrateUserSubAndModerationFromDb(userId, email);
     res.json(buildVerifiedBadgeStatusResponse(userId, email));
+  });
+
+  // Verified Badge: Switch between already-purchased active badge colors for free
+  app.post('/api/badge/select', async (req, res) => {
+    const caller = await getVerifiedSupabaseBearerUser(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in first to select your Verified Badge.' });
+      return;
+    }
+    await hydrateUserSubAndModerationFromDb(caller.id, caller.email);
+    const requestedColor = normalizeBadgeColor(req.body?.badgeColor);
+    const selected = await selectOwnedVerifiedBadgeColor({
+      userId: caller.id,
+      email: caller.email,
+      badgeColor: requestedColor,
+    });
+    if (!selected.ok) {
+      res.status(403).json({
+        ok: false,
+        error: selected.error,
+        ...buildVerifiedBadgeStatusResponse(caller.id, caller.email),
+      });
+      return;
+    }
+    res.json({
+      ok: true,
+      ...buildVerifiedBadgeStatusResponse(caller.id, caller.email),
+    });
   });
 
   // Verified Badge: Pay directly from VeriBox Wallet Balance (server-authoritative pricing & atomic debit)
   app.post('/api/badge/subscribe', async (req, res) => {
-    const modCaller = await assertCallerNotModerated(req, res);
-    if (!modCaller) return;
     const caller = await getVerifiedSupabaseBearerUser(req);
     if (!caller) {
       res.status(401).json({ error: 'Please sign in first to unlock a Verified Account Badge.' });
       return;
     }
 
-    await hydrateModerationFromDb(false);
+    await hydrateUserSubAndModerationFromDb(caller.id, caller.email);
+    const clientIp = getRequestClientIp(req);
+    if (
+      caller.email !== OWNER_ADMIN_EMAIL &&
+      ((clientIp && bannedIpsSet.has(clientIp)) ||
+        bannedEmailsSet.has(caller.email) ||
+        strictModerationUserMap.has(caller.id))
+    ) {
+      const modCheck = await assertCallerNotModerated(req, res);
+      if (!modCheck) return;
+    }
 
     const quote = getVerifiedBadgeQuote(req.body?.badgeColor, req.body?.billingPeriod);
     const ref = `badge-wallet-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
@@ -11650,7 +12058,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   app.post('/api/badge/checkout', async (req, res) => {
     const modCaller = await assertCallerNotModerated(req, res);
     if (!modCaller) return;
-    const caller = await getVerifiedSupabaseBearerUser(req);
+    const caller = modCaller.user;
     if (!caller) {
       res.status(401).json({ error: 'Please sign in first to purchase a Verified Account Badge.' });
       return;
@@ -12740,7 +13148,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
     const checkFiveSim = async () => {
       if (!fiveSimKey) {
-        return { configured: false, authenticated: false, error: 'FIVESIM_API_KEY not configured' };
+        return { configured: false, authenticated: false, error: '5sim provider temporarily unavailable' };
       }
       try {
         const profile = await callFiveSimUserApi('profile', fiveSimKey);
@@ -12774,7 +13182,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
     const checkGrizzly = async () => {
       if (!grizzlyKey) {
-        return { configured: false, authenticated: false, error: 'GRIZZLYSMS_API_KEY not configured' };
+        return { configured: false, authenticated: false, error: 'Grizzly SMS provider temporarily unavailable' };
       }
       try {
         const text = await callGrizzlyApi({ action: 'getBalance' }, grizzlyKey);
@@ -13101,7 +13509,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       const grizzlyKey = getGrizzlyApiKey();
       if (!grizzlyKey) {
         res.status(503).json({
-          error: 'Grizzly SMS key (GRIZZLYSMS_API_KEY) is not configured yet.',
+          error: 'Grizzly SMS is temporarily unavailable right now. Please try the other provider option.',
         });
         return;
       }
@@ -13348,7 +13756,9 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     // STRICTLY ISOLATED 5SIM FLOW
     const apiKey = getFiveSimApiKey();
     if (!apiKey) {
-      res.status(503).json({ error: '5sim API key (FIVESIM_API_KEY) is not configured yet.' });
+      res.status(503).json({
+        error: '5sim is temporarily unavailable right now. Please try the other provider option.',
+      });
       return;
     }
 
@@ -14610,29 +15020,31 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
     if (sb) {
       try {
-        const { data: existingTx } = await sb
-          .from('wallet_transactions')
-          .select('reference')
-          .eq('reference', ref)
-          .maybeSingle();
+        const txCheckRes = await withTimeoutPromise(
+          sb.from('wallet_transactions').select('reference').eq('reference', ref).maybeSingle(),
+          2000,
+          { data: null } as { data: null }
+        );
+        const existingTx = txCheckRes?.data;
 
         if (existingTx) {
-          const { data: walletRow } = await sb
-            .from('wallets')
-            .select('balance')
-            .eq('user_id', safeUserId)
-            .maybeSingle();
+          const walletReadRes = await withTimeoutPromise(
+            sb.from('wallets').select('balance').eq('user_id', safeUserId).maybeSingle(),
+            2000,
+            { data: null } as { data: { balance?: number } | null }
+          );
+          const walletRow = walletReadRes?.data;
           const curBal = Math.max(0, Number(walletRow?.balance ?? walletBalancesMap.get(safeUserId) ?? 0));
           walletBalancesMap.set(safeUserId, curBal);
           walletAdjustmentRefs.set(ref, { balance: curBal, delta });
           return { balance: curBal, supabasePersisted: true, alreadyProcessed: true };
         }
 
-        const { data: walletRow, error: readErr } = await sb
-          .from('wallets')
-          .select('balance, email')
-          .eq('user_id', safeUserId)
-          .maybeSingle();
+        const { data: walletRow, error: readErr } = await withTimeoutPromise(
+          sb.from('wallets').select('balance, email').eq('user_id', safeUserId).maybeSingle(),
+          2500,
+          { data: null, error: new Error('timeout') } as { data: { balance?: number; email?: string | null } | null; error: Error | null }
+        );
 
         if (!readErr) {
           const prevBal = Math.max(0, Number(walletRow?.balance ?? walletBalancesMap.get(safeUserId) ?? 0));
@@ -14642,31 +15054,39 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           }
           const newBal = Math.max(0, prevBal + delta);
           const ownerEmail = resolvedEmail || (walletRow?.email ? String(walletRow.email) : null);
-          const { error: upsertErr } = await sb.from('wallets').upsert(
-            {
-              user_id: safeUserId,
-              email: ownerEmail,
-              balance: newBal,
-              updated_at: new Date().toISOString(),
-            },
-            { onConflict: 'user_id' }
+          const { error: upsertErr } = await withTimeoutPromise(
+            sb.from('wallets').upsert(
+              {
+                user_id: safeUserId,
+                email: ownerEmail,
+                balance: newBal,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: 'user_id' }
+            ),
+            2500,
+            { error: new Error('timeout') } as { error: Error | null }
           );
           if (!upsertErr) {
-            await insertWalletTransactionSafe(sb, {
-              reference: ref,
-              user_id: safeUserId,
-              email: ownerEmail,
-              amount: Math.abs(delta),
-              status: txStatus,
-              channel: delta < 0 ? 'wallet_debit' : 'wallet_refund',
-              provider: 'veribox',
-              tx_type: txType,
-              sender_user_id: delta < 0 ? safeUserId : null,
-              sender_email: delta < 0 ? ownerEmail : 'VeriBox Refund',
-              recipient_user_id: delta < 0 ? null : safeUserId,
-              recipient_email: delta < 0 ? 'VeriBox Service' : ownerEmail,
-              details: detailsText,
-            }).catch(() => undefined);
+            await withTimeoutPromise(
+              insertWalletTransactionSafe(sb, {
+                reference: ref,
+                user_id: safeUserId,
+                email: ownerEmail,
+                amount: Math.abs(delta),
+                status: txStatus,
+                channel: delta < 0 ? 'wallet_debit' : 'wallet_refund',
+                provider: 'veribox',
+                tx_type: txType,
+                sender_user_id: delta < 0 ? safeUserId : null,
+                sender_email: delta < 0 ? ownerEmail : 'VeriBox Refund',
+                recipient_user_id: delta < 0 ? null : safeUserId,
+                recipient_email: delta < 0 ? 'VeriBox Service' : ownerEmail,
+                details: detailsText,
+              }).catch(() => undefined),
+              1500,
+              undefined
+            );
 
             walletTxMap.set(ref, {
               reference: ref,

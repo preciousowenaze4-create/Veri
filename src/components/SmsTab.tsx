@@ -21,6 +21,7 @@ import {
   Volume2,
   VolumeX,
   Wallet,
+  WifiOff,
   XCircle,
 } from 'lucide-react';
 import type {
@@ -38,6 +39,7 @@ import { CountryFlag } from './CountryFlag';
 interface SmsTabProps {
   fiveSimConfigured: boolean;
   grizzlyConfigured: boolean;
+  isOnline?: boolean;
   numbersLocked?: boolean;
   numbersLockMessage?: string;
   services: NumberServiceOption[];
@@ -191,8 +193,9 @@ function getProviderLabel(provider?: NumberProviderId): string {
 }
 
 export function SmsTab({
-  fiveSimConfigured,
-  grizzlyConfigured,
+  fiveSimConfigured: _fiveSimConfigured,
+  grizzlyConfigured: _grizzlyConfigured,
+  isOnline = true,
   numbersLocked = false,
   numbersLockMessage = 'Number not available right now.',
   services,
@@ -474,24 +477,16 @@ export function SmsTab({
             )}
           </div>
 
-          {!fiveSimConfigured && !grizzlyConfigured && (
-            <div className="mt-4 rounded-2xl border border-amber-500/35 bg-amber-500/10 p-4">
-              <div className="flex items-start gap-2.5 text-xs font-medium text-amber-800 dark:text-amber-200">
-                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-amber-500" />
-                <div>
-                  <p className="font-bold">Number API keys not set on server</p>
-                  <p className="mt-0.5 opacity-90">
-                    Add <code className="font-mono">GRIZZLYSMS_API_KEY</code> and/or{' '}
-                    <code className="font-mono">FIVESIM_API_KEY</code> in your Vercel or server
-                    environment variables to purchase dedicated numbers. Live lowest prices are shown
-                    below.
-                  </p>
-                </div>
-              </div>
+          {!isOnline && (
+            <div className="mt-4 flex items-center gap-2 rounded-xl border border-[#D4AF37]/30 bg-[#FAF7F0] p-3.5 text-xs font-medium text-[#6E6552] dark:bg-[#0B0A07] dark:text-[#D5CCB8]">
+              <WifiOff className="h-4 w-4 shrink-0 text-[#D4AF37]" />
+              <span>
+                You&apos;re offline — live prices and purchases will resume automatically when you reconnect.
+              </span>
             </div>
           )}
 
-          {(localLockNotice || acquireError) && (
+          {isOnline && (localLockNotice || acquireError) && (
             <div className="mt-4 flex items-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 p-3.5 text-xs font-medium text-rose-700 dark:text-rose-200">
               {numbersLocked && <Lock className="h-4 w-4 shrink-0" />}
               <span>{localLockNotice || acquireError}</span>
@@ -920,21 +915,18 @@ export function SmsTab({
                 label: string;
                 subtitle: string;
                 quote: NumberProviderQuote | null;
-                envVar: string;
               }> = [
                 {
                   provider: 'grizzly',
                   label: 'Grizzly SMS',
                   subtitle: 'Low-rate global pool',
                   quote: grizzlyQuote,
-                  envVar: 'GRIZZLYSMS_API_KEY',
                 },
                 {
                   provider: 'fivesim',
                   label: '5sim',
                   subtitle: 'Dedicated operator pool',
                   quote: fivesimQuote,
-                  envVar: 'FIVESIM_API_KEY',
                 },
               ];
 
@@ -965,7 +957,6 @@ export function SmsTab({
                 selectedCountry.rawPriceUsd ||
                 activeQuote?.inStockPriceUsd ||
                 selectedCountry.inStockPriceUsd;
-              const activeProviderConfigured = Boolean(activeQuote?.configured);
 
               return (
                 <>
@@ -1044,11 +1035,6 @@ export function SmsTab({
                                   <p className="font-mono text-[10px] font-semibold text-[#6E6552] tabular-nums dark:text-[#A89F8C]">
                                     {formatStock(q.stockCount)} avail
                                   </p>
-                                  {!q.configured && (
-                                    <p className="text-[9.5px] font-bold text-amber-600 dark:text-amber-300">
-                                      Add {opt.envVar}
-                                    </p>
-                                  )}
                                 </div>
                               </div>
                             ) : (
@@ -1211,7 +1197,7 @@ export function SmsTab({
                       }
                       onAcquireNumbers();
                     }}
-                    disabled={acquiring || !activeQuote || (!activeProviderConfigured && !numbersLocked)}
+                    disabled={acquiring || !activeQuote || (!isOnline && !numbersLocked)}
                     className="mt-2 inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-[#D4AF37] px-5 py-3 text-sm font-extrabold text-[#0A0906] transition-colors hover:bg-[#E5C150] disabled:opacity-60"
                   >
                     {acquiring ? (
@@ -1230,12 +1216,11 @@ export function SmsTab({
                           Buy via {activeQuote.name} ({formatPrice(checkoutUnitNgn ? checkoutUnitNgn * quantity : undefined, selectedCountry.currency)})
                         </span>
                       </>
-                    ) : !activeProviderConfigured ? (
-                      <span>
-                        {activeQuote.provider === 'grizzly'
-                          ? 'Set GRIZZLYSMS_API_KEY to Buy'
-                          : 'Set FIVESIM_API_KEY to Buy'}
-                      </span>
+                    ) : !isOnline ? (
+                      <>
+                        <WifiOff className="h-4 w-4 shrink-0" />
+                        <span>Offline — Reconnect to Buy</span>
+                      </>
                     ) : (
                       <>
                         <span>
@@ -1383,13 +1368,19 @@ export function SmsTab({
                     )}
                   </div>
                   <p className="mt-0.5 inline-flex items-center gap-1.5 text-xs text-[#8A6208] dark:text-[#F5D77A]">
-                    <Radio className="h-3.5 w-3.5" />
+                    {!isOnline ? (
+                      <WifiOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Radio className="h-3.5 w-3.5" />
+                    )}
                     <span>
-                      {streamConnected
-                        ? 'Listening in real time for your SMS'
-                        : ['PENDING', 'RECEIVED'].includes(selectedOrder.status)
-                          ? 'Syncing live for incoming SMS...'
-                          : `Status: ${selectedOrder.status}`}
+                      {!isOnline
+                        ? 'Offline — waiting to reconnect for SMS updates'
+                        : streamConnected
+                          ? 'Listening in real time for your SMS'
+                          : ['PENDING', 'RECEIVED'].includes(selectedOrder.status)
+                            ? 'Syncing live for incoming SMS...'
+                            : `Status: ${selectedOrder.status}`}
                     </span>
                   </p>
                 </div>

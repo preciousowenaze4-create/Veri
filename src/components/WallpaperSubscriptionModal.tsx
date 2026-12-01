@@ -8,12 +8,12 @@ import {
   Loader2,
   Lock,
   Sparkles,
+  Upload,
   Video,
   Wallet,
   X,
 } from 'lucide-react';
 import type {
-  PendingUnlockIntent,
   WallpaperBillingPeriod,
   WallpaperBonusChoice,
   WallpaperPlanQuote,
@@ -26,18 +26,20 @@ import { ensureSupabaseClient, getActiveSupabaseClient } from '../utils/supabase
 interface WallpaperSubscriptionModalProps {
   open: boolean;
   isAuthenticated: boolean;
+  isOwnerAdmin?: boolean;
   walletBalance: number;
   subscriptionState: WallpaperSubscriptionState | null;
   initialPlanTier?: WallpaperPlanTier;
   expiredNotice?: boolean;
   onClose: () => void;
   onRequireAuth: (reason: string, resumeAfterAuth: () => void) => void;
-  onOpenTopUp: (suggestedAmount?: number, unlockIntent?: PendingUnlockIntent) => void;
+  onOpenTopUp: (suggestedAmount?: number, hintLabel?: string) => void;
   onSubscriptionActivated: (
     nextState: WallpaperSubscriptionState,
     newWalletBalance?: number | null,
     openPickerImmediately?: boolean
   ) => void;
+  onUploadNow?: () => void;
   onShowToast?: (msg: string) => void;
 }
 
@@ -299,17 +301,19 @@ function computeLocalQuote(
 export function WallpaperSubscriptionModal({
   open,
   isAuthenticated,
+  isOwnerAdmin = false,
   walletBalance,
   subscriptionState,
-  initialPlanTier = 'pro',
+  initialPlanTier,
   expiredNotice = false,
   onClose,
   onRequireAuth,
   onOpenTopUp,
   onSubscriptionActivated,
+  onUploadNow,
   onShowToast,
 }: WallpaperSubscriptionModalProps) {
-  const [planTier, setPlanTier] = useState<WallpaperPlanTier>(initialPlanTier);
+  const [planTier, setPlanTier] = useState<WallpaperPlanTier>(initialPlanTier || 'pro');
   const [billingPeriod, setBillingPeriod] = useState<WallpaperBillingPeriod>('yearly');
   const [bonusChoice, setBonusChoice] = useState<WallpaperBonusChoice>('bonus_time');
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -318,9 +322,29 @@ export function WallpaperSubscriptionModal({
 
   useEffect(() => {
     if (!open) return;
-    setPlanTier(initialPlanTier);
     setError(null);
-  }, [open, initialPlanTier]);
+    const activeSub =
+      subscriptionState?.active &&
+      subscriptionState.subscription?.expiresAt &&
+      Date.parse(subscriptionState.subscription.expiresAt) > Date.now()
+        ? subscriptionState.subscription
+        : null;
+    if (initialPlanTier) {
+      setPlanTier(initialPlanTier);
+    } else if (activeSub?.planTier) {
+      setPlanTier(activeSub.planTier);
+    } else {
+      setPlanTier('pro');
+    }
+    if (activeSub?.billingPeriod) {
+      setBillingPeriod(activeSub.billingPeriod);
+    }
+  }, [
+    open,
+    initialPlanTier,
+    subscriptionState?.active,
+    subscriptionState?.subscription,
+  ]);
 
   const quote = useMemo(
     () => computeLocalQuote(planTier, billingPeriod, bonusChoice, subscriptionState?.plans),
@@ -333,6 +357,30 @@ export function WallpaperSubscriptionModal({
   }, [subscriptionState?.plans]);
 
   if (!open) return null;
+
+  const nowMs = Date.now();
+  const subExpMs = subscriptionState?.subscription?.expiresAt
+    ? Date.parse(subscriptionState.subscription.expiresAt)
+    : 0;
+  const isCurrentlyActive = Boolean(
+    subscriptionState?.active &&
+      subscriptionState.subscription &&
+      Number.isFinite(subExpMs) &&
+      subExpMs > nowMs
+  );
+  const activeSub = isCurrentlyActive ? subscriptionState?.subscription : null;
+  const activeDaysLeft = isCurrentlyActive
+    ? Math.max(1, Math.ceil((subExpMs - nowMs) / 86_400_000))
+    : 0;
+  const activeTier = activeSub?.planTier;
+  const isSelectedTierAlreadyUnlocked = Boolean(
+    isOwnerAdmin ||
+      (activeTier &&
+        (activeTier === 'pro' ||
+          (activeTier === 'video' && planTier === 'video') ||
+          (activeTier === 'standard' && planTier === 'standard')))
+  );
+  const isUpgradeNeeded = Boolean(activeTier && !isSelectedTierAlreadyUnlocked);
 
   const paystackConfigured = Boolean(subscriptionState?.paystackConfigured);
   const canPayFromWallet = walletBalance >= quote.amountNgn;
@@ -436,8 +484,32 @@ export function WallpaperSubscriptionModal({
 
   const handlePrimaryDealClick = () => {
     if (!isAuthenticated) {
-      onRequireAuth('Sign in with Google to tie your Wallpaper Pass to your account', () => {
+      onRequireAuth('Sign in with Google or Email to tie your Wallpaper Pass to your account', () => {
         // Re-open or let user click confirm cleanly once signed in
+      });
+      return;
+    }
+
+    if (isSelectedTierAlreadyUnlocked) {
+      onClose();
+      onUploadNow?.();
+      return;
+    }
+
+    if (canPayFromWallet) {
+      void executeWalletSubscribe();
+      return;
+    }
+
+    const shortfall = Math.max(100, quote.amountNgn - walletBalance);
+    onClose();
+    onOpenTopUp(shortfall, `${quote.planLabel} (${quote.periodLabel})`);
+  };
+
+  const handleExtendOrPayClick = () => {
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in with Google or Email to extend your Wallpaper Pass', () => {
+        // Resume
       });
       return;
     }
@@ -446,17 +518,8 @@ export function WallpaperSubscriptionModal({
       return;
     }
     const shortfall = Math.max(100, quote.amountNgn - walletBalance);
-    const intent: PendingUnlockIntent = {
-      kind: 'wallpaper',
-      planTier,
-      billingPeriod,
-      bonusChoice,
-      requiredAmount: quote.amountNgn,
-      label: `${quote.planLabel} (${quote.periodLabel})`,
-      createdAt: Date.now(),
-    };
     onClose();
-    onOpenTopUp(shortfall, intent);
+    onOpenTopUp(shortfall, `${quote.planLabel} (${quote.periodLabel})`);
   };
 
   const PERIOD_OPTIONS: Array<{ id: WallpaperBillingPeriod; label: string }> = [
@@ -466,8 +529,7 @@ export function WallpaperSubscriptionModal({
     { id: 'monthly', label: 'Monthly' },
   ];
 
-  const isExpiredOrRenewing = Boolean(expiredNotice || subscriptionState?.expired);
-  const isCurrentlyActive = Boolean(subscriptionState?.active && subscriptionState.subscription);
+  const isExpiredOrRenewing = Boolean((expiredNotice || subscriptionState?.expired) && !isCurrentlyActive);
 
   return (
     <div
@@ -484,7 +546,7 @@ export function WallpaperSubscriptionModal({
         aria-hidden="true"
       />
 
-      {/* Luminous Gold Promo Sheet (Transparent over Live Wallpaper when custom bg active) */}
+      {/* Luminous Gold Promo Sheet */}
       <div className="relative z-10 flex max-h-[92dvh] w-full max-w-[440px] flex-col overflow-hidden rounded-[28px] border border-[#D4AF37]/60 bg-gradient-to-b from-[#1D1912] via-[#13110C] to-[#0D0B08] text-[#FAF6EC] shadow-[0_24px_80px_rgba(0,0,0,0.85)]">
         {/* Subtle Gold Ambient Glow */}
         <div
@@ -502,7 +564,7 @@ export function WallpaperSubscriptionModal({
               {isExpiredOrRenewing
                 ? 'Pass Expired · Renew to Unlock'
                 : isCurrentlyActive
-                  ? 'Active Pass · Extend Time'
+                  ? `Active Pass · ${activeDaysLeft}d remaining`
                   : 'Private Wallpaper Pass'}
             </p>
           </div>
@@ -518,7 +580,7 @@ export function WallpaperSubscriptionModal({
 
         {/* Scrollable Inner Body */}
         <div className="app-scroll-region relative flex-1 px-4 pb-5 pt-1 sm:px-5 space-y-3.5">
-          {/* Overlapping Gold Hero Header (Inspired directly by promo screenshots) */}
+          {/* Overlapping Gold Hero Header */}
           <div className="relative flex flex-col items-center pt-1 pb-0.5 text-center select-none">
             <span
               aria-hidden="true"
@@ -541,6 +603,31 @@ export function WallpaperSubscriptionModal({
               Personal Wallpaper Pass Subscription
             </h2>
           </div>
+
+          {isCurrentlyActive && activeSub && (
+            <div className="flex items-start gap-2 rounded-xl border border-emerald-500/45 bg-emerald-500/12 px-3.5 py-2.5 text-xs text-emerald-100">
+              <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-400" />
+              <div className="min-w-0">
+                <p className="font-black text-emerald-200">
+                  {activeSub.planTier === 'pro'
+                    ? 'Video + Photo Pass Unlocked'
+                    : activeSub.planTier === 'video'
+                      ? 'Video Pass Unlocked'
+                      : 'Picture Pass Unlocked'}{' '}
+                  ({activeDaysLeft}d left)
+                </p>
+                <p className="text-[11px] text-emerald-100/80">
+                  Active until{' '}
+                  {new Date(subExpMs).toLocaleDateString(undefined, {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                  })}
+                  . Upload or swap your wallpaper freely anytime until expiry.
+                </p>
+              </div>
+            </div>
+          )}
 
           {isExpiredOrRenewing && (
             <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/12 px-3 py-2 text-[11px] font-semibold text-amber-200">
@@ -724,20 +811,28 @@ export function WallpaperSubscriptionModal({
             <div className="pt-1 border-t border-[#D4AF37]/25">
               <div className="flex flex-wrap items-baseline gap-2.5">
                 <span className="font-display text-3xl sm:text-[34px] font-black tracking-tight text-white tabular-nums">
-                  ₦{quote.amountNgn.toLocaleString('en-US')}
+                  {isSelectedTierAlreadyUnlocked
+                    ? '₦0'
+                    : `₦${quote.amountNgn.toLocaleString('en-US')}`}
                 </span>
                 <div className="flex flex-col leading-tight">
-                  <span className="font-mono text-xs text-[#8D8472] line-through tabular-nums">
-                    ₦{quote.originalAmountNgn.toLocaleString('en-US')}
-                  </span>
+                  {!isSelectedTierAlreadyUnlocked && (
+                    <span className="font-mono text-xs text-[#8D8472] line-through tabular-nums">
+                      ₦{quote.originalAmountNgn.toLocaleString('en-US')}
+                    </span>
+                  )}
                   <span className="text-xs font-bold text-[#FAF6EC]">
-                    / {quote.periodShortLabel}
+                    {isSelectedTierAlreadyUnlocked
+                      ? 'Already unlocked on your account'
+                      : `/ ${quote.periodShortLabel}`}
                   </span>
                 </div>
               </div>
               <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <span className="font-semibold text-[#E5BE5C] tabular-nums">
-                  As low as ₦{quote.perMonthNgn.toLocaleString('en-US')}/month
+                  {isSelectedTierAlreadyUnlocked
+                    ? 'No extra charge required to upload or change'
+                    : `Exact ₦${quote.amountNgn.toLocaleString('en-US')} needed (As low as ₦${quote.perMonthNgn.toLocaleString('en-US')}/mo)`}
                 </span>
                 <span className="inline-flex items-center gap-1 font-mono text-[#BDB39E] tabular-nums">
                   <Wallet className="h-3 w-3 text-[#D4AF37]" />
@@ -753,35 +848,59 @@ export function WallpaperSubscriptionModal({
               </div>
             )}
 
-            {/* Primary Warm Gold CTA Button */}
+            {/* Primary CTA Button */}
             <button
               type="button"
               disabled={submitting || checkoutBusy}
               onClick={handlePrimaryDealClick}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#E6C365] via-[#DFB958] to-[#D4AF37] px-5 py-3 text-sm font-black text-[#110F0A] shadow-lg transition-transform hover:brightness-105 active:scale-[0.99] disabled:opacity-60 cursor-pointer"
+              className={`flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl px-5 py-3 text-sm font-black shadow-lg transition-transform hover:brightness-105 active:scale-[0.99] disabled:opacity-60 cursor-pointer ${
+                isSelectedTierAlreadyUnlocked
+                  ? 'bg-emerald-500 text-[#05140C]'
+                  : 'bg-gradient-to-r from-[#E6C365] via-[#DFB958] to-[#D4AF37] text-[#110F0A]'
+              }`}
             >
               {submitting || checkoutBusy ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin text-[#110F0A]" />
+                  <Loader2 className="h-4 w-4 animate-spin" />
                   <span>
                     {checkoutBusy ? 'Opening Checkout...' : 'Activating Pass...'}
                   </span>
                 </>
               ) : !isAuthenticated ? (
-                <span>Sign In to Get This Deal</span>
+                <span>Sign In to Unlock Wallpaper</span>
+              ) : isSelectedTierAlreadyUnlocked ? (
+                <>
+                  <Upload className="h-4 w-4 stroke-[2.5]" />
+                  <span>Upload / Change Wallpaper Now</span>
+                </>
               ) : canPayFromWallet ? (
                 <span>
-                  Unlock Now with Wallet · ₦{quote.amountNgn.toLocaleString('en-US')}
+                  {isUpgradeNeeded ? 'Upgrade Pass' : `Buy ${quote.planLabel}`} · Use Wallet ₦
+                  {quote.amountNgn.toLocaleString('en-US')}
                 </span>
               ) : (
                 <span>
-                  Top Up Wallet &amp; Unlock (Need ₦{Math.max(100, quote.amountNgn - walletBalance).toLocaleString('en-US')})
+                  Deposit to Wallet (Need ₦{Math.max(100, quote.amountNgn - walletBalance).toLocaleString('en-US')} more)
                 </span>
               )}
             </button>
 
+            {/* Optional Extend Pass button when already unlocked */}
+            {isAuthenticated && isSelectedTierAlreadyUnlocked && !isOwnerAdmin && (
+              <button
+                type="button"
+                disabled={submitting || checkoutBusy}
+                onClick={handleExtendOrPayClick}
+                className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/40 bg-[#1A160D] px-4 py-2 text-xs font-bold text-[#FCE69B] hover:bg-[#251E13] cursor-pointer"
+              >
+                {canPayFromWallet
+                  ? `Extend Time (+${quote.periodShortLabel} · Use Wallet ₦${quote.amountNgn.toLocaleString('en-US')})`
+                  : `Extend Time (Deposit ₦${Math.max(100, quote.amountNgn - walletBalance).toLocaleString('en-US')} more)`}
+              </button>
+            )}
+
             {/* Secondary Option: Direct Checkout or Wallet Top-Up Link */}
-            {isAuthenticated && (
+            {isAuthenticated && !isSelectedTierAlreadyUnlocked && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-[#A89F8C]">
                 {paystackConfigured ? (
                   <button
@@ -795,7 +914,11 @@ export function WallpaperSubscriptionModal({
                       : `Or pay ₦${quote.amountNgn.toLocaleString('en-US')} directly via Paystack`}
                   </button>
                 ) : (
-                  <span>{canPayFromWallet ? 'Instant wallet unlock' : 'Fund wallet to unlock'}</span>
+                  <span>
+                    {canPayFromWallet
+                      ? 'Exact amount deducted on Buy only'
+                      : 'Deposit funds first, then tap Buy'}
+                  </span>
                 )}
                 <span>Change wallpaper anytime until expiry</span>
               </div>

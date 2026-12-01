@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { AccountMode, EmailSuggestionOption, TempEmailAccount } from '../types';
 import { parseJsonResponse } from '../utils/apiFetch';
+import { isDeviceOffline, isOfflineNetworkError } from '../utils/network';
 import {
   CUSTOM_EMAIL_DOMAIN,
   evaluateIdentityTrust,
@@ -306,7 +307,7 @@ export function CreateEmailTab({
   };
 
   useEffect(() => {
-    if (screen !== 'choose') return;
+    if (screen !== 'choose' || isDeviceOffline()) return;
     let active = true;
     void fetch('/api/email/domain-trust', { cache: 'default' })
       .then((r) => (r.ok ? r.json() : null))
@@ -561,6 +562,12 @@ export function CreateEmailTab({
   const handleStartForgotPassword = async (isResend = false) => {
     const cleanAddr = recoveryEmail.trim().toLowerCase();
     if (!cleanAddr || forgotSendingPin) return;
+    if (isDeviceOffline()) {
+      const offlineMsg = 'You are offline — reconnect to send a verification code.';
+      setError(offlineMsg);
+      onShowToast(offlineMsg);
+      return;
+    }
     setError(null);
     setForgotSendingPin(true);
     setIsBrowserLoading(true);
@@ -615,7 +622,13 @@ export function CreateEmailTab({
           : '4-digit verification code sent!'
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not send verification email.');
+      setError(
+        isOfflineNetworkError(err)
+          ? 'You are offline — reconnect to send a verification code.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not send verification email.'
+      );
     } finally {
       setForgotSendingPin(false);
       setIsBrowserLoading(false);
@@ -681,7 +694,13 @@ export function CreateEmailTab({
       setScreen('forgot-reset');
     } catch (err) {
       setForgotPin('');
-      setError(err instanceof Error ? err.message : 'Could not verify 4-digit code.');
+      setError(
+        isOfflineNetworkError(err)
+          ? 'You are offline — reconnect to verify your 4-digit code.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not verify 4-digit code.'
+      );
     } finally {
       setForgotVerifyingPin(false);
       setTimeout(() => setBrowserProgress(0), 200);
@@ -779,7 +798,13 @@ export function CreateEmailTab({
       onShowToast(`Password updated · Signed into ${restored.address}`);
       onSelectExisting(restored);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not update mailbox password.');
+      setError(
+        isOfflineNetworkError(err)
+          ? 'You are offline — reconnect to save your new password.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not update mailbox password.'
+      );
     } finally {
       setSavingNewPassword(false);
       setIsBrowserLoading(false);
@@ -1132,7 +1157,13 @@ export function CreateEmailTab({
       );
       onComplete(newAccount);
     } catch (err) {
-      setError(err instanceof Error ? err.message : `Could not finalize @${activeDomain} account`);
+      setError(
+        isOfflineNetworkError(err)
+          ? 'You are offline — reconnect to finish creating this email.'
+          : err instanceof Error
+            ? err.message
+            : `Could not finalize @${activeDomain} account`
+      );
       setCreatingFinal(false);
       setIsBrowserLoading(false);
     }

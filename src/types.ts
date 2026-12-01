@@ -464,10 +464,24 @@ export interface VerifiedBadgeQuote {
   discountPercent: number;
 }
 
+export interface OwnedBadgeColorRecord {
+  badgeColor: VerifiedBadgeColor;
+  billingPeriod: BadgeBillingPeriod;
+  amountNgn: number;
+  startedAt: string;
+  expiresAt: string;
+  durationDays: number;
+  paymentMethod: 'paystack' | 'wallet' | 'owner_grant';
+  reference: string;
+  updatedAt: string;
+}
+
 export interface VerifiedBadgeSubscriptionRecord {
   userId: string;
   email: string | null;
   badgeColor: VerifiedBadgeColor;
+  activeColor?: VerifiedBadgeColor;
+  ownedColors?: Partial<Record<VerifiedBadgeColor, OwnedBadgeColorRecord>>;
   billingPeriod: BadgeBillingPeriod;
   amountNgn: number;
   startedAt: string;
@@ -480,9 +494,12 @@ export interface VerifiedBadgeSubscriptionRecord {
 
 export interface VerifiedBadgeState {
   active: boolean;
+  paidActive?: boolean;
   expired: boolean;
   isVerified: boolean;
   badgeColor: VerifiedBadgeColor | null;
+  activeColors?: VerifiedBadgeColor[];
+  ownedColors?: Partial<Record<VerifiedBadgeColor, OwnedBadgeColorRecord>>;
   userId: string | null;
   subscription: VerifiedBadgeSubscriptionRecord | null;
   serverNow: number;
@@ -652,23 +669,4 @@ export interface WallpaperSubscriptionState {
   paystackConfigured?: boolean;
   plans?: WallpaperPlanQuote[];
 }
-
-export type PendingUnlockIntent =
-  | {
-      kind: 'wallpaper';
-      planTier: WallpaperPlanTier;
-      billingPeriod: WallpaperBillingPeriod;
-      bonusChoice: WallpaperBonusChoice;
-      requiredAmount: number;
-      label: string;
-      createdAt: number;
-    }
-  | {
-      kind: 'badge';
-      badgeColor: VerifiedBadgeColor;
-      billingPeriod: BadgeBillingPeriod;
-      requiredAmount: number;
-      label: string;
-      createdAt: number;
-    };
 

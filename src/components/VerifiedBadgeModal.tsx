@@ -2,16 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
-  Crown,
+  CheckCircle2,
   Loader2,
   ShieldCheck,
-  Sparkles,
   Wallet,
   X,
 } from 'lucide-react';
 import type {
   BadgeBillingPeriod,
-  PendingUnlockIntent,
   VerifiedBadgeColor,
   VerifiedBadgeQuote,
   VerifiedBadgeState,
@@ -30,7 +28,7 @@ interface VerifiedBadgeModalProps {
   badgeState: VerifiedBadgeState | null;
   onClose: () => void;
   onRequireAuth: (reason: string, resumeAfterAuth: () => void) => void;
-  onOpenTopUp: (suggestedAmount?: number, unlockIntent?: PendingUnlockIntent) => void;
+  onOpenTopUp: (suggestedAmount?: number, hintLabel?: string) => void;
   onBadgeActivated?: (nextState: VerifiedBadgeState, newWalletBalance?: number | null) => void;
   onShowToast?: (msg: string) => void;
 }
@@ -121,16 +119,18 @@ export function VerifiedBadgeModal({
   const [selectedColor, setSelectedColor] = useState<VerifiedBadgeColor>('blue');
   const [selectedPeriod, setSelectedPeriod] = useState<BadgeBillingPeriod>('monthly');
   const [submittingWallet, setSubmittingWallet] = useState(false);
+  const [selectingOwned, setSelectingOwned] = useState(false);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
-    if (badgeState?.badgeColor) {
-      setSelectedColor(badgeState.badgeColor);
+    const activeOwned = badgeState?.subscription?.activeColor || badgeState?.badgeColor;
+    if (activeOwned === 'blue' || activeOwned === 'gold' || activeOwned === 'red') {
+      setSelectedColor(activeOwned);
     }
-  }, [open, badgeState?.badgeColor]);
+  }, [open, badgeState?.subscription?.activeColor, badgeState?.badgeColor]);
 
   const quote = useMemo<VerifiedBadgeQuote>(() => {
     const plans = badgeState?.plans?.length ? badgeState.plans : FALLBACK_BADGE_QUOTES;
@@ -146,6 +146,22 @@ export function VerifiedBadgeModal({
   }, [selectedColor, selectedPeriod, badgeState?.plans]);
 
   if (!open) return null;
+
+  const nowMs = Date.now();
+  const getOwnedColorInfo = (color: VerifiedBadgeColor) => {
+    const entry = badgeState?.ownedColors?.[color] || null;
+    const expMs = entry?.expiresAt ? Date.parse(entry.expiresAt) : 0;
+    const isActive = Boolean(entry && Number.isFinite(expMs) && expMs > nowMs);
+    const daysLeft = isActive ? Math.max(1, Math.ceil((expMs - nowMs) / 86_400_000)) : 0;
+    const isExpired = Boolean(entry && !isActive);
+    return { entry, expMs, isActive, daysLeft, isExpired };
+  };
+
+  const selectedOwned = getOwnedColorInfo(selectedColor);
+  const equippedColor = badgeState?.subscription?.activeColor || badgeState?.badgeColor || null;
+  const isCurrentlyWearingSelected = Boolean(
+    selectedOwned.isActive && equippedColor === selectedColor
+  );
 
   const paystackConfigured = badgeState?.paystackConfigured !== false;
   const canPayFromWallet = walletBalance >= quote.amountNgn;
@@ -166,6 +182,38 @@ export function VerifiedBadgeModal({
       headers.Authorization = `Bearer ${token}`;
     }
     return headers;
+  };
+
+  const handleSelectOwnedBadge = async () => {
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in to switch your Verified Badge color', () => {
+        // Resume
+      });
+      return;
+    }
+    setSelectingOwned(true);
+    setError(null);
+    try {
+      const headers = await getBearerHeaders();
+      const res = await fetch('/api/badge/select', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ badgeColor: selectedColor }),
+      });
+      const data = await parseJsonResponse<
+        VerifiedBadgeState & { ok?: boolean; error?: string }
+      >(res);
+      if (!res.ok || !data.ok) {
+        setError(data.error || 'Could not switch badge color.');
+        return;
+      }
+      onShowToast?.(`${quote.badgeLabel} is now selected on your profile!`);
+      onBadgeActivated?.(data, null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to switch badge color');
+    } finally {
+      setSelectingOwned(false);
+    }
   };
 
   const handleWalletSubscribe = async () => {
@@ -260,24 +308,69 @@ export function VerifiedBadgeModal({
       });
       return;
     }
+
+    if (selectedOwned.isActive) {
+      if (isCurrentlyWearingSelected) {
+        onClose();
+        return;
+      }
+      void handleSelectOwnedBadge();
+      return;
+    }
+
+    if (canPayFromWallet) {
+      void handleWalletSubscribe();
+      return;
+    }
+
+    const shortfall = Math.max(100, quote.amountNgn - walletBalance);
+    onClose();
+    onOpenTopUp(shortfall, `${quote.badgeLabel} (${quote.periodLabel})`);
+  };
+
+  const handleExtendOwnedClick = () => {
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in to extend your Verified Badge', () => {
+        // Resume
+      });
+      return;
+    }
     if (canPayFromWallet) {
       void handleWalletSubscribe();
       return;
     }
     const shortfall = Math.max(100, quote.amountNgn - walletBalance);
-    const intent: PendingUnlockIntent = {
-      kind: 'badge',
-      badgeColor: selectedColor,
-      billingPeriod: selectedPeriod,
-      requiredAmount: quote.amountNgn,
-      label: `${quote.badgeLabel} (${quote.periodLabel})`,
-      createdAt: Date.now(),
-    };
     onClose();
-    onOpenTopUp(shortfall, intent);
+    onOpenTopUp(shortfall, `${quote.badgeLabel} (${quote.periodLabel})`);
   };
 
   const displayName = userName || (userEmail ? userEmail.split('@')[0] : 'VeriBox Member');
+
+  const colorCards: Array<{
+    color: VerifiedBadgeColor;
+    title: string;
+    fromLabel: string;
+    activeClass: string;
+  }> = [
+    {
+      color: 'blue',
+      title: 'Classic Blue',
+      fromLabel: 'From ₦6,000',
+      activeClass: 'border-[#1D9BF0] bg-[#1D9BF0]/15 text-white shadow-xs',
+    },
+    {
+      color: 'gold',
+      title: 'Executive Gold',
+      fromLabel: 'From ₦9,000',
+      activeClass: 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#FCE69B] shadow-xs',
+    },
+    {
+      color: 'red',
+      title: 'VIP Red',
+      fromLabel: 'From ₦12,000',
+      activeClass: 'border-[#EF4444] bg-[#EF4444]/15 text-rose-200 shadow-xs',
+    },
+  ];
 
   return (
     <div
@@ -329,7 +422,7 @@ export function VerifiedBadgeModal({
               Get Verified on VeriBox
             </h2>
             <p className="text-xs text-[#C5BBA4] leading-relaxed">
-              Stand out with an official verified badge beside your name across chats, mailboxes, and admin logs.
+              Buy your preferred badge color &amp; duration. Purchased colors stay yours to switch anytime until their expiry date.
             </p>
           </div>
 
@@ -368,50 +461,36 @@ export function VerifiedBadgeModal({
           <div className="space-y-2">
             <span className="text-xs font-bold text-[#FAF6EC]">Choose Badge Color</span>
             <div className="grid grid-cols-3 gap-2">
-              {/* Blue */}
-              <button
-                type="button"
-                onClick={() => setSelectedColor('blue')}
-                className={`flex flex-col items-center gap-1.5 rounded-xl border p-2.5 transition-colors cursor-pointer ${
-                  selectedColor === 'blue'
-                    ? 'border-[#1D9BF0] bg-[#1D9BF0]/15 text-white shadow-xs'
-                    : 'border-white/10 bg-[#12100B] text-[#9E9582] hover:border-white/25'
-                }`}
-              >
-                <VerifiedBadge size="lg" color="blue" />
-                <span className="text-xs font-black">Classic Blue</span>
-                <span className="text-[10px] opacity-75">From ₦6,000</span>
-              </button>
-
-              {/* Gold */}
-              <button
-                type="button"
-                onClick={() => setSelectedColor('gold')}
-                className={`flex flex-col items-center gap-1.5 rounded-xl border p-2.5 transition-colors cursor-pointer ${
-                  selectedColor === 'gold'
-                    ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#FCE69B] shadow-xs'
-                    : 'border-white/10 bg-[#12100B] text-[#9E9582] hover:border-white/25'
-                }`}
-              >
-                <VerifiedBadge size="lg" color="gold" />
-                <span className="text-xs font-black">Executive Gold</span>
-                <span className="text-[10px] opacity-75">From ₦9,000</span>
-              </button>
-
-              {/* Red */}
-              <button
-                type="button"
-                onClick={() => setSelectedColor('red')}
-                className={`flex flex-col items-center gap-1.5 rounded-xl border p-2.5 transition-colors cursor-pointer ${
-                  selectedColor === 'red'
-                    ? 'border-[#EF4444] bg-[#EF4444]/15 text-rose-200 shadow-xs'
-                    : 'border-white/10 bg-[#12100B] text-[#9E9582] hover:border-white/25'
-                }`}
-              >
-                <VerifiedBadge size="lg" color="red" />
-                <span className="text-xs font-black">VIP Red</span>
-                <span className="text-[10px] opacity-75">From ₦12,000</span>
-              </button>
+              {colorCards.map((card) => {
+                const info = getOwnedColorInfo(card.color);
+                const isSelected = selectedColor === card.color;
+                return (
+                  <button
+                    key={card.color}
+                    type="button"
+                    onClick={() => setSelectedColor(card.color)}
+                    className={`flex flex-col items-center gap-1.5 rounded-xl border p-2.5 transition-colors cursor-pointer ${
+                      isSelected
+                        ? card.activeClass
+                        : 'border-white/10 bg-[#12100B] text-[#9E9582] hover:border-white/25'
+                    }`}
+                  >
+                    <VerifiedBadge size="lg" color={card.color} />
+                    <span className="text-xs font-black">{card.title}</span>
+                    {info.isActive ? (
+                      <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                        {equippedColor === card.color ? `Wearing · ${info.daysLeft}d` : `Owned · ${info.daysLeft}d`}
+                      </span>
+                    ) : info.isExpired ? (
+                      <span className="rounded-md bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                        Expired
+                      </span>
+                    ) : (
+                      <span className="text-[10px] opacity-75">{card.fromLabel}</span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -420,7 +499,7 @@ export function VerifiedBadgeModal({
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-[#FAF6EC]">Billing Period</span>
               <span className="text-[10px] font-bold text-[#D4AF37]">
-                Save up to 30% yearly
+                Auto-locks on expiry
               </span>
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -463,29 +542,60 @@ export function VerifiedBadgeModal({
             </div>
           </div>
 
-          {/* Price Summary */}
-          <div className="rounded-2xl border border-[#D4AF37]/35 bg-[#0C0B08] p-3.5 space-y-2">
-            <div className="flex items-baseline justify-between">
-              <div>
-                <span className="font-display text-2xl font-black text-[#F5D77A] tabular-nums">
-                  ₦{quote.amountNgn.toLocaleString('en-US')}
+          {/* Owned Status Banner OR Price Summary */}
+          {selectedOwned.isActive ? (
+            <div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/12 p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-emerald-200">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                  <span className="text-xs font-black">
+                    {quote.badgeLabel} Already Bought
+                  </span>
+                </div>
+                <span className="font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
+                  {selectedOwned.daysLeft}d left
                 </span>
-                <span className="text-xs text-[#A89F8C]"> / {quote.periodShortLabel}</span>
               </div>
-              <span className="font-mono text-xs text-[#8A7F6A] line-through tabular-nums">
-                ₦{quote.originalAmountNgn.toLocaleString('en-US')}
-              </span>
+              <p className="text-[11px] text-emerald-100/85">
+                Active until{' '}
+                {new Date(selectedOwned.expMs).toLocaleDateString(undefined, {
+                  day: 'numeric',
+                  month: 'short',
+                  year: 'numeric',
+                })}
+                . You can wear or switch to it at no extra cost until expiry.
+              </p>
+              <div className="flex items-center justify-between text-[11px] text-[#BDB39E] pt-1 border-t border-emerald-500/20">
+                <span>Wallet Balance</span>
+                <span className="font-mono font-bold tabular-nums">
+                  ₦{walletBalance.toLocaleString('en-US')}
+                </span>
+              </div>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="text-[#A89F8C] leading-snug">
-                Uses your top Wallet Balance or direct Paystack checkout.
-              </span>
-              <span className="inline-flex items-center gap-1 font-mono text-[#BDB39E] tabular-nums">
-                <Wallet className="h-3 w-3 text-[#D4AF37]" />
-                <span>Wallet: ₦{walletBalance.toLocaleString('en-US')}</span>
-              </span>
+          ) : (
+            <div className="rounded-2xl border border-[#D4AF37]/35 bg-[#0C0B08] p-3.5 space-y-2">
+              <div className="flex items-baseline justify-between">
+                <div>
+                  <span className="font-display text-2xl font-black text-[#F5D77A] tabular-nums">
+                    ₦{quote.amountNgn.toLocaleString('en-US')}
+                  </span>
+                  <span className="text-xs text-[#A89F8C]"> / {quote.periodShortLabel}</span>
+                </div>
+                <span className="font-mono text-xs text-[#8A7F6A] line-through tabular-nums">
+                  ₦{quote.originalAmountNgn.toLocaleString('en-US')}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span className="text-[#A89F8C] leading-snug">
+                  Exact ₦{quote.amountNgn.toLocaleString('en-US')} required in Wallet (nothing deducted automatically on deposit).
+                </span>
+                <span className="inline-flex items-center gap-1 font-mono text-[#BDB39E] tabular-nums">
+                  <Wallet className="h-3 w-3 text-[#D4AF37]" />
+                  <span>Wallet: ₦{walletBalance.toLocaleString('en-US')}</span>
+                </span>
+              </div>
             </div>
-          </div>
+          )}
 
           {error && (
             <div className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 p-2.5 text-xs text-rose-200">
@@ -494,18 +604,26 @@ export function VerifiedBadgeModal({
             </div>
           )}
 
-          {/* Primary Checkout / Wallet Button */}
+          {/* Primary Action Button */}
           <button
             type="button"
-            disabled={checkoutBusy || submittingWallet}
+            disabled={checkoutBusy || submittingWallet || selectingOwned}
             onClick={handlePrimaryClick}
-            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#FCE69B] via-[#E5BE5C] to-[#D4AF37] px-5 py-3 text-sm font-black text-[#0A0906] shadow-lg transition-transform hover:brightness-105 active:scale-[0.99] disabled:opacity-60 cursor-pointer"
+            className={`flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl px-5 py-3 text-sm font-black shadow-lg transition-transform hover:brightness-105 active:scale-[0.99] disabled:opacity-60 cursor-pointer ${
+              selectedOwned.isActive
+                ? 'bg-emerald-500 text-[#05140C]'
+                : 'bg-gradient-to-r from-[#FCE69B] via-[#E5BE5C] to-[#D4AF37] text-[#0A0906]'
+            }`}
           >
-            {submittingWallet || checkoutBusy ? (
+            {submittingWallet || checkoutBusy || selectingOwned ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin text-[#0A0906]" />
+                <Loader2 className="h-4 w-4 animate-spin" />
                 <span>
-                  {checkoutBusy ? 'Opening Paystack...' : 'Activating Badge...'}
+                  {selectingOwned
+                    ? 'Switching Badge...'
+                    : checkoutBusy
+                      ? 'Opening Paystack...'
+                      : 'Buying Badge...'}
                 </span>
               </>
             ) : !isAuthenticated ? (
@@ -513,24 +631,50 @@ export function VerifiedBadgeModal({
                 <ShieldCheck className="h-4 w-4 stroke-[2.5]" />
                 <span>Sign In to Get Verified</span>
               </>
+            ) : selectedOwned.isActive ? (
+              isCurrentlyWearingSelected ? (
+                <>
+                  <CheckCircle2 className="h-4 w-4 stroke-[2.5]" />
+                  <span>Currently Active · Done</span>
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="h-4 w-4 stroke-[2.5]" />
+                  <span>Select {quote.badgeLabel} (Free · Already Bought)</span>
+                </>
+              )
             ) : canPayFromWallet ? (
               <>
                 <ShieldCheck className="h-4 w-4 stroke-[2.5]" />
                 <span>
-                  Unlock {quote.badgeLabel} · Use Wallet ₦{quote.amountNgn.toLocaleString('en-US')}
+                  Buy {quote.badgeLabel} · Use Wallet ₦{quote.amountNgn.toLocaleString('en-US')}
                 </span>
               </>
             ) : (
               <>
                 <Wallet className="h-4 w-4 stroke-[2.5]" />
                 <span>
-                  Top Up Wallet &amp; Unlock (Need ₦{Math.max(100, quote.amountNgn - walletBalance).toLocaleString('en-US')})
+                  Deposit to Wallet (Need ₦{Math.max(100, quote.amountNgn - walletBalance).toLocaleString('en-US')} more)
                 </span>
               </>
             )}
           </button>
 
-          {isAuthenticated && paystackConfigured && (
+          {/* Optional Extend Button for Already-Owned Color */}
+          {isAuthenticated && selectedOwned.isActive && (
+            <button
+              type="button"
+              disabled={submittingWallet || checkoutBusy || selectingOwned}
+              onClick={handleExtendOwnedClick}
+              className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/40 bg-[#1A160D] px-4 py-2 text-xs font-bold text-[#FCE69B] hover:bg-[#251E13] cursor-pointer"
+            >
+              {canPayFromWallet
+                ? `Extend ${quote.badgeLabel} (+${quote.periodShortLabel} · Use Wallet ₦${quote.amountNgn.toLocaleString('en-US')})`
+                : `Extend ${quote.badgeLabel} (Deposit ₦${Math.max(100, quote.amountNgn - walletBalance).toLocaleString('en-US')} more)`}
+            </button>
+          )}
+
+          {isAuthenticated && paystackConfigured && !selectedOwned.isActive && (
             <div className="flex items-center justify-between gap-2 text-[11px] text-[#A89F8C]">
               <button
                 type="button"
@@ -542,7 +686,7 @@ export function VerifiedBadgeModal({
                   ? 'Or pay via Paystack (Card / Bank)'
                   : `Or pay ₦${quote.amountNgn.toLocaleString('en-US')} directly via Paystack`}
               </button>
-              <span>Instant verification</span>
+              <span>Expires cleanly after period</span>
             </div>
           )}
         </div>

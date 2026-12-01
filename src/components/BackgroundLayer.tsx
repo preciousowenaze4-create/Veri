@@ -272,7 +272,7 @@ export function BackgroundLayer({
           const cachedRes = await cache.match(slot.url);
           if (cachedRes && cachedRes.ok) {
             blob = await cachedRes.blob();
-          } else {
+          } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
             const netRes = await fetch(slot.url, { cache: 'default' });
             if (netRes.ok) {
               await cache.put(slot.url, netRes.clone()).catch(() => {});
@@ -282,7 +282,7 @@ export function BackgroundLayer({
               return;
             }
           }
-        } else {
+        } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
           const netRes = await fetch(slot.url, { cache: 'default' });
           if (netRes.ok) {
             blob = await netRes.blob();
@@ -491,6 +491,11 @@ export function BackgroundLayer({
               : item
           )
         );
+        return;
+      }
+
+      // If offline, avoid permanently marking uncached remote slots broken so they recover when online
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         return;
       }
 

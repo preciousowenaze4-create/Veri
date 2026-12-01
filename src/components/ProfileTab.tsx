@@ -915,8 +915,8 @@ export function ProfileTab({
                     )}
                   </div>
                   <p className="text-[11px] text-[#6E6552] dark:text-[#A89F8C]">
-                    {badgeSubscription
-                      ? `${badgeSubscription.badgeColor.toUpperCase()} Badge active until ${new Date(badgeSubscription.expiresAt).toLocaleDateString()}`
+                    {badgeSubscription && Date.parse(badgeSubscription.expiresAt) > Date.now()
+                      ? `${(badgeSubscription.activeColor || badgeSubscription.badgeColor).toUpperCase()} Badge active until ${new Date(badgeSubscription.expiresAt).toLocaleDateString()}`
                       : isAccountVerified
                         ? 'Account Verified'
                         : 'Blue, Gold, or Red tick badge · Starting ₦6,000'}
@@ -936,7 +936,13 @@ export function ProfileTab({
                 className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#D4AF37] px-3.5 py-1.5 text-xs font-black text-[#0A0906] hover:bg-[#E5C150] shadow-sm active:scale-95 cursor-pointer"
               >
                 <Sparkles className="h-3.5 w-3.5" />
-                <span>{badgeSubscription || isAccountVerified ? 'Manage Badge' : 'Get Verified Badge'}</span>
+                <span>
+                  {badgeSubscription && Date.parse(badgeSubscription.expiresAt) > Date.now()
+                    ? 'Manage Badge'
+                    : isAccountVerified
+                      ? 'Select Badge'
+                      : 'Get Verified Badge'}
+                </span>
               </button>
             </div>
           </section>

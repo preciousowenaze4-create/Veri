@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { GeneratedImageItem, UserModerationLockoutState } from '../types';
 import { parseJsonResponse } from '../utils/apiFetch';
+import { isDeviceOffline, isOfflineNetworkError } from '../utils/network';
 
 interface ImageGenTabProps {
   isOwnerAdmin?: boolean;
@@ -518,6 +519,14 @@ export function ImageGenTab({
       throw new Error('Unexpected response from image studio');
     } catch (serverErr) {
       if (abortRef.current || blockedByModeration) return;
+      if (isOfflineNetworkError(serverErr)) {
+        updateMessage(assistantMsgId, {
+          generatingImage: false,
+          queueStatus: null,
+          text: 'You are offline — reconnect to generate or edit images.',
+        });
+        return;
+      }
       // Do NOT fall back to text-only Pollinations when user uploaded a photo to edit,
       // because text-only would lose the user's actual face/subject.
       if (isPhotoEdit) {
@@ -558,6 +567,14 @@ export function ImageGenTab({
         onShowToast('Image ready!');
       } catch (fallbackErr) {
         if (!abortRef.current) {
+          if (isOfflineNetworkError(fallbackErr)) {
+            updateMessage(assistantMsgId, {
+              generatingImage: false,
+              queueStatus: null,
+              text: 'You are offline — reconnect to generate images.',
+            });
+            return;
+          }
           const msg =
             fallbackErr instanceof Error
               ? fallbackErr.message
@@ -605,6 +622,11 @@ export function ImageGenTab({
 
     if (!text && !photo) {
       setGlobalError('Type a message or upload a picture first.');
+      return;
+    }
+
+    if (isDeviceOffline()) {
+      onShowToast('You are offline — reconnect to use VeriBox AI.');
       return;
     }
 
@@ -746,7 +768,15 @@ export function ImageGenTab({
         queueStatus: null,
         provider: data.provider || 'VeriBox AI',
       });
-    } catch {
+    } catch (chatErr) {
+      if (isOfflineNetworkError(chatErr)) {
+        updateMessage(assistantMsgId, {
+          text: 'You are offline — reconnect to chat or generate images.',
+          generatingImage: false,
+          queueStatus: null,
+        });
+        return;
+      }
       const looksLikeImg =
         activeMode === 'image' ||
         /\b(generate|create|draw|paint|render|make|image|picture|photo|logo|avatar|art|remove|erase|face|turn)\b/i.test(

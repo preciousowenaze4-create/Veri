@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  PendingUnlockIntent,
   WallpaperBillingPeriod,
   WallpaperBonusChoice,
   WallpaperPlanQuote,
@@ -31,7 +32,7 @@ interface WallpaperSubscriptionModalProps {
   expiredNotice?: boolean;
   onClose: () => void;
   onRequireAuth: (reason: string, resumeAfterAuth: () => void) => void;
-  onOpenTopUp: () => void;
+  onOpenTopUp: (suggestedAmount?: number, unlockIntent?: PendingUnlockIntent) => void;
   onSubscriptionActivated: (
     nextState: WallpaperSubscriptionState,
     newWalletBalance?: number | null,
@@ -440,16 +441,22 @@ export function WallpaperSubscriptionModal({
       });
       return;
     }
-    if (paystackConfigured) {
-      void executeDirectCheckout();
-      return;
-    }
     if (canPayFromWallet) {
       void executeWalletSubscribe();
       return;
     }
+    const shortfall = Math.max(100, quote.amountNgn - walletBalance);
+    const intent: PendingUnlockIntent = {
+      kind: 'wallpaper',
+      planTier,
+      billingPeriod,
+      bonusChoice,
+      requiredAmount: quote.amountNgn,
+      label: `${quote.planLabel} (${quote.periodLabel})`,
+      createdAt: Date.now(),
+    };
     onClose();
-    onOpenTopUp();
+    onOpenTopUp(shortfall, intent);
   };
 
   const PERIOD_OPTIONS: Array<{ id: WallpaperBillingPeriod; label: string }> = [
@@ -764,44 +771,31 @@ export function WallpaperSubscriptionModal({
                 <span>Sign In to Get This Deal</span>
               ) : canPayFromWallet ? (
                 <span>
-                  Get This Deal · Pay ₦{quote.amountNgn.toLocaleString('en-US')}
-                </span>
-              ) : paystackConfigured ? (
-                <span>
-                  Pay ₦{quote.amountNgn.toLocaleString('en-US')} Directly
+                  Unlock Now with Wallet · ₦{quote.amountNgn.toLocaleString('en-US')}
                 </span>
               ) : (
                 <span>
-                  Top Up Wallet for ₦{quote.amountNgn.toLocaleString('en-US')}
+                  Top Up Wallet &amp; Unlock (Need ₦{Math.max(100, quote.amountNgn - walletBalance).toLocaleString('en-US')})
                 </span>
               )}
             </button>
 
             {/* Secondary Option: Direct Checkout or Wallet Top-Up Link */}
             {isAuthenticated && (
-              <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px] text-[#A89F8C]">
-                {canPayFromWallet && paystackConfigured ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-[#A89F8C]">
+                {paystackConfigured ? (
                   <button
                     type="button"
                     disabled={checkoutBusy || submitting}
                     onClick={() => void executeDirectCheckout()}
                     className="underline decoration-[#D4AF37]/60 hover:text-[#FCE69B] cursor-pointer"
                   >
-                    Or pay via Card / Bank Transfer
-                  </button>
-                ) : !canPayFromWallet ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      onOpenTopUp();
-                    }}
-                    className="underline decoration-[#D4AF37]/60 hover:text-[#FCE69B] cursor-pointer"
-                  >
-                    Fund VeriBox Wallet first (+₦)
+                    {canPayFromWallet
+                      ? 'Or pay via Paystack (Card / Bank)'
+                      : `Or pay ₦${quote.amountNgn.toLocaleString('en-US')} directly via Paystack`}
                   </button>
                 ) : (
-                  <span>Instant wallet unlock</span>
+                  <span>{canPayFromWallet ? 'Instant wallet unlock' : 'Fund wallet to unlock'}</span>
                 )}
                 <span>Change wallpaper anytime until expiry</span>
               </div>

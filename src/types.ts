@@ -473,7 +473,7 @@ export interface VerifiedBadgeSubscriptionRecord {
   startedAt: string;
   expiresAt: string;
   durationDays: number;
-  paymentMethod: 'paystack' | 'owner_grant';
+  paymentMethod: 'paystack' | 'wallet' | 'owner_grant';
   reference: string;
   updatedAt: string;
 }
@@ -652,4 +652,23 @@ export interface WallpaperSubscriptionState {
   paystackConfigured?: boolean;
   plans?: WallpaperPlanQuote[];
 }
+
+export type PendingUnlockIntent =
+  | {
+      kind: 'wallpaper';
+      planTier: WallpaperPlanTier;
+      billingPeriod: WallpaperBillingPeriod;
+      bonusChoice: WallpaperBonusChoice;
+      requiredAmount: number;
+      label: string;
+      createdAt: number;
+    }
+  | {
+      kind: 'badge';
+      badgeColor: VerifiedBadgeColor;
+      billingPeriod: BadgeBillingPeriod;
+      requiredAmount: number;
+      label: string;
+      createdAt: number;
+    };
 

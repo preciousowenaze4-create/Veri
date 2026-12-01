@@ -75,23 +75,20 @@ export function TopBar({
               onClick={onOpenDeposit}
               title={`₦${fullBalance}`}
               aria-label={`Wallet balance: ${fullBalance} Naira. Tap to deposit`}
-              className="group inline-flex min-h-[40px] items-center gap-2 rounded-full border border-[#D4AF37]/80 bg-[#D4AF37] p-1.5 pr-2 pl-1.5 text-[#0A0906] shadow-md shadow-[#D4AF37]/20 transition-all hover:bg-[#E5C150] hover:scale-[1.02] active:scale-95 shrink-0 cursor-pointer"
+              className="group inline-flex min-h-[40px] items-center gap-2 rounded-full border border-[#D4AF37]/60 bg-[#D4AF37]/15 p-1.5 pr-2 pl-1.5 text-[#8A6208] dark:text-[#F5D77A] backdrop-blur-md shadow-[0_2px_14px_rgba(212,175,55,0.16)] transition-all hover:bg-[#D4AF37]/25 hover:border-[#D4AF37]/85 hover:scale-[1.02] active:scale-95 shrink-0 cursor-pointer"
             >
-              {/* Left coin icon with Naira currency symbol */}
-              <div
-                data-keep-solid="true"
-                className="flex h-7 w-7 items-center justify-center rounded-full bg-[#0A0906] text-[#F5D77A] shadow-inner transition-transform group-hover:rotate-12"
-              >
+              {/* Left translucent coin icon with Naira currency symbol */}
+              <div className="flex h-7 w-7 items-center justify-center rounded-full border border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#8A6208] dark:text-[#F5D77A] transition-transform group-hover:rotate-12">
                 <span className="font-mono text-xs font-black">₦</span>
               </div>
 
-              {/* Center balance amount */}
-              <span className="px-1 font-mono text-sm font-black tracking-tight tabular-nums text-[#0A0906]">
+              {/* Center dynamic balance amount */}
+              <span className="px-1 font-mono text-sm font-black tracking-tight tabular-nums text-[#8A6208] dark:text-[#F5D77A]">
                 {displayBalance}
               </span>
 
               {/* Right circular plus button */}
-              <div className="flex h-6 w-6 items-center justify-center rounded-full bg-[#0A0906]/20 text-[#0A0906] transition-colors group-hover:bg-[#0A0906] group-hover:text-[#F5D77A]">
+              <div className="flex h-6 w-6 items-center justify-center rounded-full border border-[#D4AF37]/45 bg-[#D4AF37]/15 text-[#8A6208] dark:text-[#F5D77A] transition-colors group-hover:bg-[#D4AF37]/30">
                 <Plus className="h-3.5 w-3.5 stroke-[3]" />
               </div>
             </button>

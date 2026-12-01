@@ -18,6 +18,8 @@ interface DepositModalProps {
   walletBalance: number;
   walletUserId: string;
   userEmail?: string | null;
+  suggestedAmount?: number | null;
+  unlockIntentLabel?: string | null;
   onClose: () => void;
   onCreditSuccess: (amount: number, message: string, serverBalance?: number | null) => void;
 }
@@ -29,6 +31,8 @@ export function DepositModal({
   walletBalance,
   walletUserId,
   userEmail,
+  suggestedAmount = null,
+  unlockIntentLabel = null,
   onClose,
   onCreditSuccess,
 }: DepositModalProps) {
@@ -49,6 +53,11 @@ export function DepositModal({
   useEffect(() => {
     if (!open) return;
     setError(null);
+    if (suggestedAmount && suggestedAmount >= 100) {
+      const nextVal = Math.ceil(suggestedAmount);
+      setAmount(nextVal);
+      setCustomInput(String(nextVal));
+    }
     let cancelled = false;
     fetch('/api/wallet/status')
       .then((r) => parseJsonResponse<{ configured?: boolean }>(r))
@@ -63,7 +72,7 @@ export function DepositModal({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, suggestedAmount]);
 
   if (!open) return null;
 
@@ -238,6 +247,16 @@ export function DepositModal({
               <span>{paystackConfigured === false ? 'Test Mode' : 'Active'}</span>
             </div>
           </div>
+
+          {unlockIntentLabel && (
+            <div className="flex items-start gap-2 rounded-xl border border-[#D4AF37]/45 bg-[#D4AF37]/12 px-3.5 py-2.5 text-xs font-semibold text-[#8A6208] dark:text-[#F5D77A]">
+              <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>
+                Deposit adds to your wallet and will automatically unlock{' '}
+                <strong className="font-black">{unlockIntentLabel}</strong> once completed.
+              </span>
+            </div>
+          )}
 
           {paystackConfigured === false && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:text-amber-200">

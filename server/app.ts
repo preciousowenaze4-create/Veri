@@ -4072,7 +4072,7 @@ export function createApiApp() {
     startedAt: string;
     expiresAt: string;
     durationDays: number;
-    paymentMethod: 'paystack' | 'owner_grant';
+    paymentMethod: 'paystack' | 'wallet' | 'owner_grant';
     reference: string;
     updatedAt: string;
   }
@@ -4268,7 +4268,7 @@ export function createApiApp() {
     email?: string | null;
     badgeColor: ServerVerifiedBadgeColor;
     billingPeriod: ServerBadgeBillingPeriod;
-    paymentMethod: 'paystack' | 'owner_grant';
+    paymentMethod: 'paystack' | 'wallet' | 'owner_grant';
     reference: string;
   }): Promise<{ alreadyProcessed: boolean; subscription: ServerVerifiedBadgeSubscription }> {
     const userId = params.userId.trim();
@@ -11592,6 +11592,58 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     const userId = caller?.id || (typeof req.query.userId === 'string' ? req.query.userId.trim() : null);
     const email = caller?.email || (typeof req.query.email === 'string' ? req.query.email.trim() : null);
     res.json(buildVerifiedBadgeStatusResponse(userId, email));
+  });
+
+  // Verified Badge: Pay directly from VeriBox Wallet Balance (server-authoritative pricing & atomic debit)
+  app.post('/api/badge/subscribe', async (req, res) => {
+    const modCaller = await assertCallerNotModerated(req, res);
+    if (!modCaller) return;
+    const caller = await getVerifiedSupabaseBearerUser(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in first to unlock a Verified Account Badge.' });
+      return;
+    }
+
+    await hydrateModerationFromDb(false);
+
+    const quote = getVerifiedBadgeQuote(req.body?.badgeColor, req.body?.billingPeriod);
+    const ref = `badge-wallet-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+
+    const debitResult = await adjustUserWalletBalance({
+      userId: caller.id,
+      email: caller.email,
+      deltaNgn: -quote.amountNgn,
+      reference: ref,
+      details: `Verified Badge · ${quote.badgeLabel} (${quote.periodLabel})`,
+    });
+
+    if (debitResult.insufficient) {
+      res.status(402).json({
+        ok: false,
+        insufficient: true,
+        balance: debitResult.balance ?? 0,
+        required: quote.amountNgn,
+        error: `Wallet balance is ₦${(debitResult.balance ?? 0).toLocaleString()}. This badge costs ₦${quote.amountNgn.toLocaleString()}.`,
+      });
+      return;
+    }
+
+    const activated = await activateOrExtendVerifiedBadge({
+      userId: caller.id,
+      email: caller.email,
+      badgeColor: quote.badgeColor,
+      billingPeriod: quote.billingPeriod,
+      paymentMethod: 'wallet',
+      reference: ref,
+    });
+
+    const status = buildVerifiedBadgeStatusResponse(caller.id, caller.email);
+    res.json({
+      ok: true,
+      alreadyProcessed: activated.alreadyProcessed,
+      walletBalance: debitResult.balance,
+      ...status,
+    });
   });
 
   // Verified Badge: Initialize Paystack Direct Checkout

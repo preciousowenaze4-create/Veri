@@ -6,10 +6,12 @@ import {
   Loader2,
   ShieldCheck,
   Sparkles,
+  Wallet,
   X,
 } from 'lucide-react';
 import type {
   BadgeBillingPeriod,
+  PendingUnlockIntent,
   VerifiedBadgeColor,
   VerifiedBadgeQuote,
   VerifiedBadgeState,
@@ -21,13 +23,15 @@ import { VerifiedBadge } from './VerifiedBadge';
 interface VerifiedBadgeModalProps {
   open: boolean;
   isAuthenticated: boolean;
+  walletBalance: number;
   userEmail?: string | null;
   userName?: string | null;
   userAvatar?: string | null;
   badgeState: VerifiedBadgeState | null;
   onClose: () => void;
   onRequireAuth: (reason: string, resumeAfterAuth: () => void) => void;
-  onBadgeActivated?: (nextState: VerifiedBadgeState) => void;
+  onOpenTopUp: (suggestedAmount?: number, unlockIntent?: PendingUnlockIntent) => void;
+  onBadgeActivated?: (nextState: VerifiedBadgeState, newWalletBalance?: number | null) => void;
   onShowToast?: (msg: string) => void;
 }
 
@@ -103,16 +107,20 @@ const FALLBACK_BADGE_QUOTES: VerifiedBadgeQuote[] = [
 export function VerifiedBadgeModal({
   open,
   isAuthenticated,
+  walletBalance,
   userEmail,
   userName,
   userAvatar,
   badgeState,
   onClose,
   onRequireAuth,
+  onOpenTopUp,
+  onBadgeActivated,
   onShowToast,
 }: VerifiedBadgeModalProps) {
   const [selectedColor, setSelectedColor] = useState<VerifiedBadgeColor>('blue');
   const [selectedPeriod, setSelectedPeriod] = useState<BadgeBillingPeriod>('monthly');
+  const [submittingWallet, setSubmittingWallet] = useState(false);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -139,6 +147,62 @@ export function VerifiedBadgeModal({
 
   if (!open) return null;
 
+  const paystackConfigured = badgeState?.paystackConfigured !== false;
+  const canPayFromWallet = walletBalance >= quote.amountNgn;
+
+  const getBearerHeaders = async (): Promise<Record<string, string>> => {
+    const sb = getActiveSupabaseClient() || (await ensureSupabaseClient());
+    let token: string | undefined;
+    if (sb) {
+      try {
+        const { data } = await sb.auth.getSession();
+        token = data.session?.access_token;
+      } catch {
+        // non-blocking
+      }
+    }
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
+  };
+
+  const handleWalletSubscribe = async () => {
+    setSubmittingWallet(true);
+    setError(null);
+    try {
+      const headers = await getBearerHeaders();
+      const res = await fetch('/api/badge/subscribe', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          badgeColor: selectedColor,
+          billingPeriod: selectedPeriod,
+        }),
+      });
+      const data = await parseJsonResponse<
+        VerifiedBadgeState & {
+          ok?: boolean;
+          walletBalance?: number | null;
+          error?: string;
+        }
+      >(res);
+
+      if (!res.ok || !data.ok) {
+        setError(data.error || 'Could not activate Verified Badge from wallet.');
+        return;
+      }
+
+      onShowToast?.(`${quote.badgeLabel} unlocked & verified!`);
+      onBadgeActivated?.(data, data.walletBalance);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to process wallet payment');
+    } finally {
+      setSubmittingWallet(false);
+    }
+  };
+
   const handleStartCheckout = async () => {
     if (!isAuthenticated) {
       onRequireAuth('Sign in with Google or Email to bind your Verified Badge to your account', () => {
@@ -151,18 +215,7 @@ export function VerifiedBadgeModal({
     setError(null);
 
     try {
-      const sb = getActiveSupabaseClient() || (await ensureSupabaseClient());
-      let token: string | undefined;
-      if (sb) {
-        const { data } = await sb.auth.getSession();
-        token = data.session?.access_token;
-      }
-
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (token) {
-        headers.Authorization = `Bearer ${token}`;
-      }
-
+      const headers = await getBearerHeaders();
       const res = await fetch('/api/badge/checkout', {
         method: 'POST',
         headers,
@@ -198,6 +251,30 @@ export function VerifiedBadgeModal({
     } finally {
       setCheckoutBusy(false);
     }
+  };
+
+  const handlePrimaryClick = () => {
+    if (!isAuthenticated) {
+      onRequireAuth('Sign in with Google or Email to bind your Verified Badge to your account', () => {
+        // Resume
+      });
+      return;
+    }
+    if (canPayFromWallet) {
+      void handleWalletSubscribe();
+      return;
+    }
+    const shortfall = Math.max(100, quote.amountNgn - walletBalance);
+    const intent: PendingUnlockIntent = {
+      kind: 'badge',
+      badgeColor: selectedColor,
+      billingPeriod: selectedPeriod,
+      requiredAmount: quote.amountNgn,
+      label: `${quote.badgeLabel} (${quote.periodLabel})`,
+      createdAt: Date.now(),
+    };
+    onClose();
+    onOpenTopUp(shortfall, intent);
   };
 
   const displayName = userName || (userEmail ? userEmail.split('@')[0] : 'VeriBox Member');
@@ -399,9 +476,15 @@ export function VerifiedBadgeModal({
                 ₦{quote.originalAmountNgn.toLocaleString('en-US')}
               </span>
             </div>
-            <p className="text-[11px] text-[#A89F8C] leading-snug">
-              Paid directly via Paystack (Card, Transfer, USSD). Verifies your account instantly upon payment confirmation.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="text-[#A89F8C] leading-snug">
+                Uses your top Wallet Balance or direct Paystack checkout.
+              </span>
+              <span className="inline-flex items-center gap-1 font-mono text-[#BDB39E] tabular-nums">
+                <Wallet className="h-3 w-3 text-[#D4AF37]" />
+                <span>Wallet: ₦{walletBalance.toLocaleString('en-US')}</span>
+              </span>
+            </div>
           </div>
 
           {error && (
@@ -411,27 +494,57 @@ export function VerifiedBadgeModal({
             </div>
           )}
 
-          {/* Checkout Button */}
+          {/* Primary Checkout / Wallet Button */}
           <button
             type="button"
-            disabled={checkoutBusy}
-            onClick={() => void handleStartCheckout()}
+            disabled={checkoutBusy || submittingWallet}
+            onClick={handlePrimaryClick}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#FCE69B] via-[#E5BE5C] to-[#D4AF37] px-5 py-3 text-sm font-black text-[#0A0906] shadow-lg transition-transform hover:brightness-105 active:scale-[0.99] disabled:opacity-60 cursor-pointer"
           >
-            {checkoutBusy ? (
+            {submittingWallet || checkoutBusy ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin text-[#0A0906]" />
-                <span>Opening Paystack...</span>
+                <span>
+                  {checkoutBusy ? 'Opening Paystack...' : 'Activating Badge...'}
+                </span>
               </>
-            ) : (
+            ) : !isAuthenticated ? (
+              <>
+                <ShieldCheck className="h-4 w-4 stroke-[2.5]" />
+                <span>Sign In to Get Verified</span>
+              </>
+            ) : canPayFromWallet ? (
               <>
                 <ShieldCheck className="h-4 w-4 stroke-[2.5]" />
                 <span>
-                  Get {quote.badgeLabel} · Pay ₦{quote.amountNgn.toLocaleString('en-US')}
+                  Unlock {quote.badgeLabel} · Use Wallet ₦{quote.amountNgn.toLocaleString('en-US')}
+                </span>
+              </>
+            ) : (
+              <>
+                <Wallet className="h-4 w-4 stroke-[2.5]" />
+                <span>
+                  Top Up Wallet &amp; Unlock (Need ₦{Math.max(100, quote.amountNgn - walletBalance).toLocaleString('en-US')})
                 </span>
               </>
             )}
           </button>
+
+          {isAuthenticated && paystackConfigured && (
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[#A89F8C]">
+              <button
+                type="button"
+                disabled={checkoutBusy || submittingWallet}
+                onClick={() => void handleStartCheckout()}
+                className="underline decoration-[#D4AF37]/60 hover:text-[#FCE69B] cursor-pointer"
+              >
+                {canPayFromWallet
+                  ? 'Or pay via Paystack (Card / Bank)'
+                  : `Or pay ₦${quote.amountNgn.toLocaleString('en-US')} directly via Paystack`}
+              </button>
+              <span>Instant verification</span>
+            </div>
+          )}
         </div>
       </div>
     </div>

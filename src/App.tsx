@@ -59,6 +59,7 @@ import type {
   NumberProviderQuote,
   NumberServiceOption,
   NumbersLockConfig,
+  PendingUnlockIntent,
   PhoneNumberEntry,
   PlatformFilter,
   PrivateNumberOrder,
@@ -105,6 +106,7 @@ const STORAGE_KEYS = {
   pendingRef: 'veribox_pending_paystack_ref',
   pendingWallpaperRef: 'veribox_pending_wallpaper_ref',
   pendingBadgeRef: 'veribox_pending_badge_ref',
+  pendingUnlockIntent: 'veribox_pending_unlock_intent_v1',
   wallpaperSubCache: 'veribox_wallpaper_sub_v1',
   badgeStateCache: 'veribox_badge_state_v1',
   dailyGenerateQuota: 'veribox_daily_generate_quota_v1',
@@ -331,6 +333,9 @@ export default function App() {
     )
   );
   const [badgeModalOpen, setBadgeModalOpen] = useState<boolean>(false);
+  const [depositSuggestedAmount, setDepositSuggestedAmount] = useState<number | null>(null);
+  const [depositIntentLabel, setDepositIntentLabel] = useState<string | null>(null);
+  const fulfillingUnlockIntentRef = useRef<boolean>(false);
   const moderationCheckSeqRef = useRef<number>(0);
   const [pendingAppealVerifyToken, setPendingAppealVerifyToken] = useState<string | null>(() => {
     try {
@@ -2698,7 +2703,9 @@ export default function App() {
             // Non-blocking
           }
           const isNewForClient = markReferenceCredited(reference);
+          let resolvedBalance: number | null = null;
           if (typeof data.balance === 'number' && (data.supabasePersisted || data.balance > 0)) {
+            resolvedBalance = data.balance;
             setWalletBalance(data.balance);
             if (isNewForClient && data.amount) {
               showToast(
@@ -2706,12 +2713,16 @@ export default function App() {
               );
             }
           } else if (isNewForClient && data.amount) {
-            setWalletBalance((prev) => prev + data.amount!);
+            setWalletBalance((prev) => {
+              resolvedBalance = prev + data.amount!;
+              return resolvedBalance;
+            });
             showToast(
               `Deposit confirmed! ₦${data.amount.toLocaleString()} credited to wallet`
             );
           }
           void fetchUserTransfers();
+          void fulfillPendingUnlockIntentRef.current?.(resolvedBalance);
         }
       } catch {
         // Retry on next focus if transient
@@ -2900,6 +2911,142 @@ export default function App() {
       }
     },
     [getAuthAccessToken, applyBadgeStatePayload, checkModerationStatus, showToast]
+  );
+
+  const fulfillPendingUnlockIntent = useCallback(
+    async (availableBalance?: number | null) => {
+      if (fulfillingUnlockIntentRef.current) return;
+      let intent: PendingUnlockIntent | null = null;
+      try {
+        const raw = localStorage.getItem(STORAGE_KEYS.pendingUnlockIntent);
+        if (!raw) return;
+        intent = JSON.parse(raw) as PendingUnlockIntent;
+      } catch {
+        return;
+      }
+      if (!intent || !intent.kind) return;
+      if (Date.now() - (intent.createdAt || 0) > 30 * 60_000) {
+        try {
+          localStorage.removeItem(STORAGE_KEYS.pendingUnlockIntent);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (typeof availableBalance === 'number' && availableBalance < intent.requiredAmount) {
+        return;
+      }
+
+      fulfillingUnlockIntentRef.current = true;
+      try {
+        try {
+          localStorage.removeItem(STORAGE_KEYS.pendingUnlockIntent);
+        } catch {
+          // ignore
+        }
+        setDepositSuggestedAmount(null);
+        setDepositIntentLabel(null);
+
+        const sbToken = await getAuthAccessToken();
+        if (!sbToken) return;
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${sbToken}`,
+        };
+
+        if (intent.kind === 'wallpaper') {
+          const res = await fetch('/api/wallpaper/subscribe', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              planTier: intent.planTier,
+              billingPeriod: intent.billingPeriod,
+              bonusChoice: intent.bonusChoice,
+            }),
+          });
+          const data = await parseJsonResponse<
+            WallpaperSubscriptionState & { ok?: boolean; walletBalance?: number | null }
+          >(res);
+          if (res.ok && data.ok) {
+            applyWallpaperSubPayload(data);
+            handleChangeBgSourcePreference('personal');
+            if (typeof data.walletBalance === 'number') {
+              setWalletBalance(data.walletBalance);
+            }
+            void fetchUserTransfers();
+            showToast(`${intent.label} unlocked from your deposit! Pick your wallpaper now.`);
+            setActiveTab('profile');
+            setProfileInitialSubTab('account');
+            setWallpaperPickerRequestToken((prev) => prev + 1);
+          }
+        } else if (intent.kind === 'badge') {
+          const res = await fetch('/api/badge/subscribe', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              badgeColor: intent.badgeColor,
+              billingPeriod: intent.billingPeriod,
+            }),
+          });
+          const data = await parseJsonResponse<
+            VerifiedBadgeState & { ok?: boolean; walletBalance?: number | null }
+          >(res);
+          if (res.ok && data.ok) {
+            applyBadgeStatePayload(data);
+            if (typeof data.walletBalance === 'number') {
+              setWalletBalance(data.walletBalance);
+            }
+            void checkModerationStatus();
+            void fetchUserTransfers();
+            showToast(`${intent.label} unlocked & verified from your deposit!`);
+            setActiveTab('profile');
+            setProfileInitialSubTab('account');
+          }
+        }
+      } catch {
+        // Non-blocking
+      } finally {
+        fulfillingUnlockIntentRef.current = false;
+      }
+    },
+    [
+      getAuthAccessToken,
+      applyWallpaperSubPayload,
+      applyBadgeStatePayload,
+      handleChangeBgSourcePreference,
+      checkModerationStatus,
+      fetchUserTransfers,
+      showToast,
+    ]
+  );
+
+  const fulfillPendingUnlockIntentRef = useRef<
+    ((availableBalance?: number | null) => Promise<void>) | null
+  >(null);
+  fulfillPendingUnlockIntentRef.current = fulfillPendingUnlockIntent;
+
+  const openDepositWithIntent = useCallback(
+    (suggestedAmount?: number, unlockIntent?: PendingUnlockIntent) => {
+      if (unlockIntent) {
+        try {
+          localStorage.setItem(STORAGE_KEYS.pendingUnlockIntent, JSON.stringify(unlockIntent));
+        } catch {
+          // ignore
+        }
+        setDepositSuggestedAmount(suggestedAmount ?? unlockIntent.requiredAmount);
+        setDepositIntentLabel(unlockIntent.label);
+      } else {
+        try {
+          localStorage.removeItem(STORAGE_KEYS.pendingUnlockIntent);
+        } catch {
+          // ignore
+        }
+        setDepositSuggestedAmount(suggestedAmount ?? null);
+        setDepositIntentLabel(null);
+      }
+      requireAuth('Sign in to fund your Naira wallet', () => setDepositModalOpen(true));
+    },
+    [requireAuth]
   );
 
   // Real-time Wallpaper Pass & Verified Badge sync
@@ -4698,9 +4845,7 @@ export default function App() {
               avatarUrl={(authUser?.user_metadata?.avatar_url as string | undefined) || null}
               walletBalance={walletBalance}
               onOpenDrawer={() => setDrawerOpen(true)}
-              onOpenDeposit={() =>
-                requireAuth('Sign in to fund your Naira wallet', () => setDepositModalOpen(true))
-              }
+              onOpenDeposit={() => openDepositWithIntent()}
               onOpenProfile={() => {
                 setProfileInitialSubTab('account');
                 setActiveTab('profile');
@@ -4773,9 +4918,7 @@ export default function App() {
           )
         }
         onToggleTheme={() => setIsDark((prev) => !prev)}
-        onOpenDeposit={() =>
-          requireAuth('Sign in to fund your Naira wallet', () => setDepositModalOpen(true))
-        }
+        onOpenDeposit={() => openDepositWithIntent()}
         onOpenAuth={() => openAuthModal()}
         onSignOut={() => void handleSignOut()}
       />
@@ -4827,18 +4970,35 @@ export default function App() {
         walletBalance={walletBalance}
         walletUserId={walletUserId}
         userEmail={authUser?.email || activeEmail?.address || null}
-        onClose={() => setDepositModalOpen(false)}
+        suggestedAmount={depositSuggestedAmount}
+        unlockIntentLabel={depositIntentLabel}
+        onClose={() => {
+          setDepositModalOpen(false);
+          setDepositSuggestedAmount(null);
+          setDepositIntentLabel(null);
+          try {
+            localStorage.removeItem(STORAGE_KEYS.pendingUnlockIntent);
+          } catch {
+            // ignore
+          }
+        }}
         onCreditSuccess={(creditedAmount, message, serverBalance) => {
+          let nextBalance = walletBalance + creditedAmount;
           if (typeof serverBalance === 'number') {
+            nextBalance = serverBalance;
             setWalletBalance(serverBalance);
           } else {
-            setWalletBalance((prev) => prev + creditedAmount);
+            setWalletBalance((prev) => {
+              nextBalance = prev + creditedAmount;
+              return nextBalance;
+            });
           }
           showToast(message);
           void fetchUserTransfers();
           if (isOwnerAdmin) {
             void fetchAdminTransfers();
           }
+          void fulfillPendingUnlockIntent(nextBalance);
         }}
       />
 
@@ -5083,7 +5243,7 @@ export default function App() {
             walletBalance={walletBalance}
             walletUserId={walletUserId}
             onWalletBalanceChange={setWalletBalance}
-            onOpenDeposit={() => setDepositModalOpen(true)}
+            onOpenDeposit={() => openDepositWithIntent()}
             savedEmails={savedEmails}
             deletedEmails={deletedEmails}
             onComplete={(newAccount) => {
@@ -5192,9 +5352,7 @@ export default function App() {
               }
             }}
             onChangeQuantity={(qty) => setQuantity(qty)}
-            onOpenDeposit={() =>
-              requireAuth('Sign in to fund your Naira wallet', () => setDepositModalOpen(true))
-            }
+            onOpenDeposit={() => openDepositWithIntent()}
             onAcquireNumbers={() =>
               requireAuth('Sign in to acquire dedicated phone numbers', () => {
                 void handleAcquireNumbers();
@@ -5325,9 +5483,7 @@ export default function App() {
             onBackToHome={() => setActiveTab('home')}
             onRefreshTransfers={() => void fetchUserTransfers()}
             onSendTransfer={handleSendP2pTransfer}
-            onOpenDeposit={() =>
-              requireAuth('Sign in to fund your Naira wallet', () => setDepositModalOpen(true))
-            }
+            onOpenDeposit={() => openDepositWithIntent()}
             onRefreshAdmin={
               isOwnerAdmin
                 ? () => {
@@ -5430,9 +5586,9 @@ export default function App() {
           setWallpaperModalOpen(true);
         });
       }}
-      onOpenTopUp={() => {
+      onOpenTopUp={(suggestedAmount, unlockIntent) => {
         setWallpaperModalOpen(false);
-        requireAuth('Sign in to fund your Naira wallet', () => setDepositModalOpen(true));
+        openDepositWithIntent(suggestedAmount, unlockIntent);
       }}
       onSubscriptionActivated={(nextState, newWalletBalance, openPickerImmediately) => {
         applyWallpaperSubPayload(nextState);
@@ -5454,6 +5610,7 @@ export default function App() {
     <VerifiedBadgeModal
       open={badgeModalOpen}
       isAuthenticated={isAuthenticated}
+      walletBalance={walletBalance}
       userEmail={authUser?.email ?? null}
       userName={
         (authUser?.user_metadata?.full_name as string | undefined) ||
@@ -5470,8 +5627,16 @@ export default function App() {
           setBadgeModalOpen(true);
         });
       }}
-      onBadgeActivated={(nextState) => {
+      onOpenTopUp={(suggestedAmount, unlockIntent) => {
+        setBadgeModalOpen(false);
+        openDepositWithIntent(suggestedAmount, unlockIntent);
+      }}
+      onBadgeActivated={(nextState, newWalletBalance) => {
         applyBadgeStatePayload(nextState);
+        if (typeof newWalletBalance === 'number') {
+          setWalletBalance(newWalletBalance);
+        }
+        void fetchUserTransfers();
         void checkModerationStatus();
         setBadgeModalOpen(false);
       }}

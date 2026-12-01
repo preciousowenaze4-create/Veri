@@ -33,6 +33,7 @@ import {
   getRandomRealisticPair,
   normalizeCustomUsername,
 } from '../utils/directEmailFallback';
+import { triggerMonetagSDK } from '../utils/monetag';
 import { ensureSupabaseClient, getActiveSupabaseClient } from '../utils/supabase';
 
 const CREATE_EMAIL_FEE_NGN = 50;
@@ -52,6 +53,7 @@ interface CreateEmailTabProps {
   onSelectExisting: (account: TempEmailAccount) => void;
   onCancel: () => void;
   onShowToast: (msg: string) => void;
+  onBeforeGenerateVideo?: (label?: string) => Promise<boolean>;
 }
 
 type BrowserScreen =
@@ -103,6 +105,7 @@ export function CreateEmailTab({
   onSelectExisting,
   onCancel,
   onShowToast,
+  onBeforeGenerateVideo,
 }: CreateEmailTabProps) {
   const activeDomain =
     (emailDomain || CUSTOM_EMAIL_DOMAIN).trim().toLowerCase().replace(/^@+/, '') ||
@@ -1048,7 +1051,18 @@ export function CreateEmailTab({
   // STEP 5: Privacy & Terms Scroll -> Allow & Confirm (Atomically deducts exact ₦50 & creates live @veribox.name.ng mailbox)
   const handleAllowAndFinish = async () => {
     if (!selectedOption || creatingFinal) return;
+    if (isDeviceOffline()) {
+      const offlineMsg = 'You are offline — reconnect to create this email.';
+      setError(offlineMsg);
+      onShowToast(offlineMsg);
+      return;
+    }
     setError(null);
+    triggerMonetagSDK('generate_gmail');
+    if (onBeforeGenerateVideo) {
+      const proceed = await onBeforeGenerateVideo('Generate Email');
+      if (!proceed) return;
+    }
     setCreatingFinal(true);
     setIsBrowserLoading(true);
     setBrowserProgress(60);

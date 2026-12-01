@@ -19,6 +19,7 @@ import { BottomNav } from './components/BottomNav';
 import { CornerDrawer } from './components/CornerDrawer';
 import { CreateEmailTab } from './components/CreateEmailTab';
 import { DepositModal } from './components/DepositModal';
+import { GenerateVideoModal } from './components/GenerateVideoModal';
 import { HomeEmailTab } from './components/HomeEmailTab';
 import { ImageGenTab } from './components/ImageGenTab';
 import { ProfileTab, type ProfileSubTab } from './components/ProfileTab';
@@ -82,6 +83,7 @@ import {
   type CustomBackgroundState,
 } from './utils/customBackgroundStorage';
 import { CUSTOM_EMAIL_DOMAIN } from './utils/directEmailFallback';
+import { collectAvailableGenerationVideos, triggerMonetagSDK } from './utils/monetag';
 import { isDeviceOffline, isOfflineNetworkError } from './utils/network';
 import {
   ensureSupabaseClient,
@@ -782,6 +784,9 @@ export default function App() {
     readDailyGenerateCount(walletUserId)
   );
   const [emailError, setEmailError] = useState<string | null>(null);
+  const [generateVideoModalOpen, setGenerateVideoModalOpen] = useState<boolean>(false);
+  const [generateVideoModalLabel, setGenerateVideoModalLabel] = useState<string>('Generate Email');
+  const generateVideoResolveRef = useRef<((proceed: boolean) => void) | null>(null);
 
   // Profile / Vault state
   const [savedNumbers, setSavedNumbers] = useState<PhoneNumberEntry[]>(() =>
@@ -4220,6 +4225,20 @@ export default function App() {
     [isOnline, activeEmail, applyInboxSnapshot, getAuthAccessToken]
   );
 
+  const requestPreGenerateVideo = useCallback(
+    (label = 'Generate Email'): Promise<boolean> => {
+      return new Promise((resolve) => {
+        if (generateVideoResolveRef.current) {
+          generateVideoResolveRef.current(false);
+        }
+        generateVideoResolveRef.current = resolve;
+        setGenerateVideoModalLabel(label);
+        setGenerateVideoModalOpen(true);
+      });
+    },
+    []
+  );
+
   const handleGenerateCustomEmail = useCallback(async () => {
     if (!isOnline || isDeviceOffline()) {
       showToast('You are offline — reconnect to generate a new email.');
@@ -4233,6 +4252,10 @@ export default function App() {
       showToast(limitMsg);
       return;
     }
+
+    triggerMonetagSDK('generate_email');
+    const proceed = await requestPreGenerateVideo('Generate Email');
+    if (!proceed) return;
 
     setGeneratingEmail(true);
     setEmailError(null);
@@ -4294,7 +4317,7 @@ export default function App() {
     } finally {
       setGeneratingEmail(false);
     }
-  }, [isOnline, walletUserId, isOwnerAdmin, emailDomain, getAuthAccessToken, showToast]);
+  }, [isOnline, walletUserId, isOwnerAdmin, emailDomain, getAuthAccessToken, requestPreGenerateVideo, showToast]);
 
   const handleOpenEmailDetail = useCallback(
     async (id: string) => {
@@ -5320,6 +5343,7 @@ export default function App() {
             }}
             onCancel={() => setActiveTab('home')}
             onShowToast={showToast}
+            onBeforeGenerateVideo={requestPreGenerateVideo}
           />
         )}
 
@@ -5693,6 +5717,26 @@ export default function App() {
         setBadgeModalOpen(false);
       }}
       onShowToast={showToast}
+    />
+
+    <GenerateVideoModal
+      open={generateVideoModalOpen}
+      videoSources={collectAvailableGenerationVideos(globalBgConfig)}
+      emailDomain={emailDomain}
+      isOwnerAdmin={isOwnerAdmin}
+      actionLabel={generateVideoModalLabel}
+      onCancel={() => {
+        setGenerateVideoModalOpen(false);
+        const resFn = generateVideoResolveRef.current;
+        generateVideoResolveRef.current = null;
+        resFn?.(false);
+      }}
+      onContinue={() => {
+        setGenerateVideoModalOpen(false);
+        const resFn = generateVideoResolveRef.current;
+        generateVideoResolveRef.current = null;
+        resFn?.(true);
+      }}
     />
     </>
   );

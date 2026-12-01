@@ -34,69 +34,69 @@ interface VerifiedBadgeModalProps {
 const FALLBACK_BADGE_QUOTES: VerifiedBadgeQuote[] = [
   {
     badgeColor: 'blue',
-    colorLabel: 'Verified Blue',
+    badgeLabel: 'Verified Blue',
     billingPeriod: 'monthly',
     periodLabel: 'Monthly',
     periodShortLabel: '1 month',
     durationDays: 30,
     amountNgn: 6000,
-    originalAmountNgn: 8000,
-    discountPercent: 25,
+    originalAmountNgn: 10000,
+    discountPercent: 40,
   },
   {
     badgeColor: 'blue',
-    colorLabel: 'Verified Blue',
+    badgeLabel: 'Verified Blue',
     billingPeriod: 'yearly',
     periodLabel: 'Yearly',
     periodShortLabel: '1 year',
     durationDays: 365,
     amountNgn: 55000,
-    originalAmountNgn: 72000,
-    discountPercent: 24,
+    originalAmountNgn: 100000,
+    discountPercent: 45,
   },
   {
     badgeColor: 'gold',
-    colorLabel: 'Executive Gold',
+    badgeLabel: 'Executive Gold',
     billingPeriod: 'monthly',
     periodLabel: 'Monthly',
     periodShortLabel: '1 month',
     durationDays: 30,
     amountNgn: 9000,
-    originalAmountNgn: 12000,
-    discountPercent: 25,
+    originalAmountNgn: 15000,
+    discountPercent: 40,
   },
   {
     badgeColor: 'gold',
-    colorLabel: 'Executive Gold',
+    badgeLabel: 'Executive Gold',
     billingPeriod: 'yearly',
     periodLabel: 'Yearly',
     periodShortLabel: '1 year',
     durationDays: 365,
     amountNgn: 80000,
-    originalAmountNgn: 108000,
-    discountPercent: 26,
+    originalAmountNgn: 150000,
+    discountPercent: 47,
   },
   {
     badgeColor: 'red',
-    colorLabel: 'VIP Red',
+    badgeLabel: 'Apex Red',
     billingPeriod: 'monthly',
     periodLabel: 'Monthly',
     periodShortLabel: '1 month',
     durationDays: 30,
     amountNgn: 12000,
-    originalAmountNgn: 16000,
-    discountPercent: 25,
+    originalAmountNgn: 20000,
+    discountPercent: 40,
   },
   {
     badgeColor: 'red',
-    colorLabel: 'VIP Red',
+    badgeLabel: 'Apex Red',
     billingPeriod: 'yearly',
     periodLabel: 'Yearly',
     periodShortLabel: '1 year',
     durationDays: 365,
     amountNgn: 100000,
-    originalAmountNgn: 144000,
-    discountPercent: 31,
+    originalAmountNgn: 190000,
+    discountPercent: 47,
   },
 ];
 
@@ -427,7 +427,7 @@ export function VerifiedBadgeModal({
               <>
                 <ShieldCheck className="h-4 w-4 stroke-[2.5]" />
                 <span>
-                  Get {quote.colorLabel} · Pay ₦{quote.amountNgn.toLocaleString('en-US')}
+                  Get {quote.badgeLabel} · Pay ₦{quote.amountNgn.toLocaleString('en-US')}
                 </span>
               </>
             )}

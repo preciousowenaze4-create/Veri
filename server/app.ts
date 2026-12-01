@@ -9228,10 +9228,10 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
         cachedDnsProbe = { expiresAt: Date.now() + 60_000, value: probe };
       }
       const probeData = cachedDnsProbe.value;
-      const mxOk = probeData.mx.status === 'ok';
-      const spfOk = probeData.spf.status === 'ok';
-      const dkimOk = probeData.dkim.status === 'ok';
-      const dmarcOk = probeData.dmarc.status === 'ok';
+      const mxOk = Boolean(probeData.mxOk);
+      const spfOk = Boolean(probeData.spfOk);
+      const dkimOk = Boolean(probeData.dkimOk);
+      const dmarcOk = Boolean(probeData.dmarcOk);
       const allDnsConfigured = mxOk && spfOk && dkimOk && dmarcOk;
       const verifiedCount = [mxOk, spfOk, dkimOk, dmarcOk].filter(Boolean).length;
       res.json({
@@ -9244,8 +9244,8 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
           dkim: dkimOk,
           dmarc: dmarcOk,
         },
-        dnsStatus: probeData.status,
-        trustScore: allDnsConfigured ? 99 : verifiedCount >= 3 ? 95 : 90,
+        dnsStatus: allDnsConfigured ? 'connected' : 'partial',
+        trustScore: probeData.trustScore || (allDnsConfigured ? 100 : verifiedCount >= 3 ? 85 : 65),
       });
     } catch {
       res.json({
@@ -14838,11 +14838,14 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         customer?: { email?: string };
         metadata?: {
           userId?: string;
+          paymentPurpose?: string;
           wallpaperPass?: boolean;
+          verifiedBadge?: boolean;
           email?: string;
           planTier?: string;
           billingPeriod?: string;
           bonusChoice?: string;
+          badgeColor?: string;
         };
       };
     };

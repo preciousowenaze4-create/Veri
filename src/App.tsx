@@ -67,6 +67,8 @@ import type {
   TempEmailAccount,
   UserModerationAction,
   UserModerationLockoutState,
+  VerifiedBadgeColor,
+  VerifiedBadgeState,
   WallpaperPlanTier,
   WallpaperSubscriptionState,
   WalletTransferRecord,
@@ -102,7 +104,9 @@ const STORAGE_KEYS = {
   creditedRefs: 'veribox_credited_refs_v2',
   pendingRef: 'veribox_pending_paystack_ref',
   pendingWallpaperRef: 'veribox_pending_wallpaper_ref',
+  pendingBadgeRef: 'veribox_pending_badge_ref',
   wallpaperSubCache: 'veribox_wallpaper_sub_v1',
+  badgeStateCache: 'veribox_badge_state_v1',
   dailyGenerateQuota: 'veribox_daily_generate_quota_v1',
   globalBgCache: 'veribox_global_bg_cache_v1',
   numbersLockCache: 'veribox_numbers_lock_cache_v1',
@@ -319,6 +323,14 @@ export default function App() {
     const map = readStorage<Record<string, boolean>>(STORAGE_KEYS.verifiedBadgeCache, {});
     return Boolean(map[walletUserId]);
   });
+  const [accountBadgeColor, setAccountBadgeColor] = useState<VerifiedBadgeColor | null>(null);
+  const [badgeState, setBadgeState] = useState<VerifiedBadgeState | null>(() =>
+    readStorage<VerifiedBadgeState | null>(
+      `${STORAGE_KEYS.badgeStateCache}:${walletUserId}`,
+      null
+    )
+  );
+  const [badgeModalOpen, setBadgeModalOpen] = useState<boolean>(false);
   const moderationCheckSeqRef = useRef<number>(0);
   const [pendingAppealVerifyToken, setPendingAppealVerifyToken] = useState<string | null>(() => {
     try {
@@ -416,7 +428,9 @@ export default function App() {
   // When an overlay (Sign In / Get Started or Corner Menu) is open, remove the rest of the homepage
   // and buttons so only the live wallpaper and modal/drawer stand cleanly on screen without visual clutter.
   const isOverlayOpen = Boolean(authModalOpen || drawerOpen);
-  const isBackgroundHidden = Boolean(isOverlayOpen || depositModalOpen || wallpaperModalOpen);
+  const isBackgroundHidden = Boolean(
+    isOverlayOpen || depositModalOpen || wallpaperModalOpen || badgeModalOpen
+  );
 
   const handleChangeBgSourcePreference = useCallback((pref: BackgroundSourcePreference) => {
     setBgSourcePreference(pref);
@@ -1168,6 +1182,7 @@ export default function App() {
         setModerationLockout(null);
         writeCachedModerationLockout(null);
         setIsAccountVerified(true);
+        setAccountBadgeColor('gold');
         return;
       }
       const seq = ++moderationCheckSeqRef.current;
@@ -1204,8 +1219,13 @@ export default function App() {
         const data = await parseJsonResponse<UserModerationLockoutState>(res);
         if (seq !== moderationCheckSeqRef.current) return;
 
-        const nextVerified = Boolean(data.isVerified || data.status === 'verified');
+        const nextVerified = Boolean(
+          data.isVerified || data.status === 'verified' || data.badgeColor
+        );
         setIsAccountVerified(nextVerified);
+        setAccountBadgeColor(
+          data.badgeColor || (nextVerified ? 'blue' : null)
+        );
         try {
           const map = readStorage<Record<string, boolean>>(STORAGE_KEYS.verifiedBadgeCache, {});
           map[walletUserId] = nextVerified;
@@ -2780,6 +2800,7 @@ export default function App() {
             // Non-blocking
           }
           applyWallpaperSubPayload(data);
+          handleChangeBgSourcePreference('personal');
           if (!data.alreadyProcessed) {
             showToast('Wallpaper Pass activated! You can now upload your background.');
           }
@@ -2791,10 +2812,97 @@ export default function App() {
         // Retry on next focus if transient
       }
     },
-    [getAuthAccessToken, applyWallpaperSubPayload, showToast]
+    [getAuthAccessToken, applyWallpaperSubPayload, handleChangeBgSourcePreference, showToast]
   );
 
-  // Real-time Wallpaper Pass sync + exact expiry countdown fallback to Owner Global Background
+  const applyBadgeStatePayload = useCallback(
+    (payload: VerifiedBadgeState | null | undefined) => {
+      if (!payload) return;
+      setBadgeState(payload);
+      if (payload.active && payload.badgeColor) {
+        setIsAccountVerified(true);
+        setAccountBadgeColor(payload.badgeColor);
+      }
+      try {
+        localStorage.setItem(
+          `${STORAGE_KEYS.badgeStateCache}:${walletUserId}`,
+          JSON.stringify(payload)
+        );
+      } catch {
+        // Non-blocking
+      }
+    },
+    [walletUserId]
+  );
+
+  const syncBadgeSubscription = useCallback(async () => {
+    try {
+      const sbToken = await getAuthAccessToken();
+      const headers: Record<string, string> = {};
+      if (sbToken) {
+        headers.Authorization = `Bearer ${sbToken}`;
+      }
+      const params = new URLSearchParams();
+      if (walletUserId) params.set('userId', walletUserId);
+      if (authUser?.email) params.set('email', authUser.email);
+      const res = await fetch(`/api/badge/subscription?${params.toString()}`, {
+        headers,
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = await parseJsonResponse<VerifiedBadgeState>(res);
+      applyBadgeStatePayload(data);
+    } catch {
+      // Non-blocking fallback
+    }
+  }, [getAuthAccessToken, walletUserId, authUser?.email, applyBadgeStatePayload]);
+
+  const verifyBadgeReference = useCallback(
+    async (reference: string) => {
+      if (!reference) return;
+      try {
+        const sbToken = await getAuthAccessToken();
+        const headers: Record<string, string> = {};
+        if (sbToken) {
+          headers.Authorization = `Bearer ${sbToken}`;
+        }
+        const res = await fetch(`/api/badge/verify/${encodeURIComponent(reference)}`, {
+          headers,
+          cache: 'no-store',
+        });
+        const data = await parseJsonResponse<
+          VerifiedBadgeState & {
+            ok?: boolean;
+            success?: boolean;
+            alreadyProcessed?: boolean;
+            error?: string;
+          }
+        >(res);
+
+        if (res.ok && (data.ok || data.success)) {
+          try {
+            localStorage.removeItem(STORAGE_KEYS.pendingBadgeRef);
+          } catch {
+            // Non-blocking
+          }
+          applyBadgeStatePayload(data);
+          void checkModerationStatus();
+          if (!data.alreadyProcessed) {
+            showToast(
+              `Your ${(data.badgeColor || 'verified').toUpperCase()} Verified Badge is now active!`
+            );
+          }
+          setActiveTab('profile');
+          setProfileInitialSubTab('account');
+        }
+      } catch {
+        // Retry on next focus if transient
+      }
+    },
+    [getAuthAccessToken, applyBadgeStatePayload, checkModerationStatus, showToast]
+  );
+
+  // Real-time Wallpaper Pass & Verified Badge sync
   useEffect(() => {
     const cached = readStorage<WallpaperSubscriptionState | null>(
       `${STORAGE_KEYS.wallpaperSubCache}:${walletUserId}`,
@@ -2803,7 +2911,14 @@ export default function App() {
     setWallpaperSub(cached);
     setWallpaperExpiryNowMs(Date.now());
     void syncWallpaperSubscription();
-  }, [walletUserId, syncWallpaperSubscription]);
+
+    const cachedBadge = readStorage<VerifiedBadgeState | null>(
+      `${STORAGE_KEYS.badgeStateCache}:${walletUserId}`,
+      null
+    );
+    setBadgeState(cachedBadge);
+    void syncBadgeSubscription();
+  }, [walletUserId, syncWallpaperSubscription, syncBadgeSubscription]);
 
   useEffect(() => {
     const expiresIso = wallpaperSub?.subscription?.expiresAt;
@@ -2913,8 +3028,17 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const urlReference = params.get('reference') || params.get('trxref');
     const isWallpaperVerify = params.get('wallpaper_verify') === '1';
+    const isBadgeVerify = params.get('badge_verify') === '1';
 
-    if (urlReference && isWallpaperVerify) {
+    if (urlReference && isBadgeVerify) {
+      void verifyBadgeReference(urlReference).finally(() => {
+        const clean = new URL(window.location.href);
+        clean.searchParams.delete('badge_verify');
+        clean.searchParams.delete('reference');
+        clean.searchParams.delete('trxref');
+        window.history.replaceState({}, document.title, `${clean.pathname}${clean.search}`);
+      });
+    } else if (urlReference && isWallpaperVerify) {
       void verifyWallpaperReference(urlReference).finally(() => {
         const clean = new URL(window.location.href);
         clean.searchParams.delete('wallpaper_verify');
@@ -2932,6 +3056,10 @@ export default function App() {
       });
     } else {
       try {
+        const pendingBadgeRef = localStorage.getItem(STORAGE_KEYS.pendingBadgeRef);
+        if (pendingBadgeRef) {
+          void verifyBadgeReference(pendingBadgeRef);
+        }
         const pendingWallpaperRef = localStorage.getItem(STORAGE_KEYS.pendingWallpaperRef);
         if (pendingWallpaperRef) {
           void verifyWallpaperReference(pendingWallpaperRef);
@@ -2948,7 +3076,12 @@ export default function App() {
     const handleResume = () => {
       void syncServerWalletBalance();
       void syncWallpaperSubscription();
+      void syncBadgeSubscription();
       try {
+        const pendingBadgeRef = localStorage.getItem(STORAGE_KEYS.pendingBadgeRef);
+        if (pendingBadgeRef) {
+          void verifyBadgeReference(pendingBadgeRef);
+        }
         const pendingWallpaperRef = localStorage.getItem(STORAGE_KEYS.pendingWallpaperRef);
         if (pendingWallpaperRef) {
           void verifyWallpaperReference(pendingWallpaperRef);
@@ -2968,8 +3101,10 @@ export default function App() {
     authHydrated,
     verifyDepositReference,
     verifyWallpaperReference,
+    verifyBadgeReference,
     syncServerWalletBalance,
     syncWallpaperSubscription,
+    syncBadgeSubscription,
   ]);
 
   const handleCopyText = useCallback(
@@ -4533,6 +4668,9 @@ export default function App() {
       personalAllowed={Boolean(isOwnerAdmin || isWallpaperPaidActive)}
       preference={bgSourcePreference}
       isDark={isDark}
+      blockOwnerBroadcast={Boolean(
+        isWallpaperPaidActive && !isOwnerAdmin && bgSourcePreference !== 'owner'
+      )}
       onResolvedBackgroundChange={setResolvedActiveBg}
       onGlobalSlotsBrokenChange={setAllGlobalSlotsBroken}
       onMediaVisualReady={() => setMediaVisualReady(true)}
@@ -4580,6 +4718,7 @@ export default function App() {
             />
 
             <AndroidInstallBanner />
+            <AndroidAutoInstallModal />
 
             <PhoneNotificationAccessBanner
               userId={walletUserId}
@@ -4600,6 +4739,13 @@ export default function App() {
           (authUser?.user_metadata?.full_name as string | undefined) ||
           (authUser?.user_metadata?.name as string | undefined) ||
           null
+        }
+        badgeColor={
+          isOwnerAdmin
+            ? 'gold'
+            : badgeState?.active && badgeState.badgeColor
+              ? badgeState.badgeColor
+              : accountBadgeColor || (isAccountVerified ? 'blue' : null)
         }
         activeTab={activeTab}
         activeEmailAddress={activeEmail?.address ?? null}
@@ -5092,7 +5238,21 @@ export default function App() {
         {activeTab === 'profile' && (
           <ProfileTab
             isAuthenticated={isAuthenticated}
-            isAccountVerified={isAccountVerified}
+            isAccountVerified={Boolean(
+              isAccountVerified || (badgeState?.active && badgeState?.badgeColor)
+            )}
+            badgeColor={
+              isOwnerAdmin
+                ? 'gold'
+                : badgeState?.active && badgeState.badgeColor
+                  ? badgeState.badgeColor
+                  : accountBadgeColor || (isAccountVerified ? 'blue' : null)
+            }
+            badgeSubscription={badgeState?.subscription ?? null}
+            onOpenBadgeModal={() => {
+              void syncBadgeSubscription();
+              setBadgeModalOpen(true);
+            }}
             isOwnerAdmin={isOwnerAdmin}
             ownerEmail={authUser?.email || OWNER_ADMIN_EMAIL}
             emailDomain={emailDomain}
@@ -5276,6 +5436,7 @@ export default function App() {
       }}
       onSubscriptionActivated={(nextState, newWalletBalance, openPickerImmediately) => {
         applyWallpaperSubPayload(nextState);
+        handleChangeBgSourcePreference('personal');
         if (typeof newWalletBalance === 'number') {
           setWalletBalance(newWalletBalance);
         }
@@ -5286,6 +5447,33 @@ export default function App() {
         if (shouldOpenPicker) {
           setWallpaperPickerRequestToken((prev) => prev + 1);
         }
+      }}
+      onShowToast={showToast}
+    />
+
+    <VerifiedBadgeModal
+      open={badgeModalOpen}
+      isAuthenticated={isAuthenticated}
+      userEmail={authUser?.email ?? null}
+      userName={
+        (authUser?.user_metadata?.full_name as string | undefined) ||
+        (authUser?.user_metadata?.name as string | undefined) ||
+        null
+      }
+      userAvatar={(authUser?.user_metadata?.avatar_url as string | undefined) || null}
+      badgeState={badgeState}
+      onClose={() => setBadgeModalOpen(false)}
+      onRequireAuth={(reason, resumeAfterAuth) => {
+        setBadgeModalOpen(false);
+        requireAuth(reason, () => {
+          resumeAfterAuth();
+          setBadgeModalOpen(true);
+        });
+      }}
+      onBadgeActivated={(nextState) => {
+        applyBadgeStatePayload(nextState);
+        void checkModerationStatus();
+        setBadgeModalOpen(false);
       }}
       onShowToast={showToast}
     />

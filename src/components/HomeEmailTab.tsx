@@ -182,7 +182,7 @@ export function HomeEmailTab({
                   : 'border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-300'
               }`}
             >
-              {dailyRemaining}/{dailyGenerateLimit} free today
+              {dailyRemaining}/{dailyGenerateLimit} free this week
             </span>
           )}
         </div>
@@ -225,7 +225,7 @@ export function HomeEmailTab({
 
         {!isOwnerAdmin && dailyRemaining === 0 && (
           <p className="mt-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
-            5/5 free emails used today. Resets tomorrow, or tap <strong>Create</strong> (₦50) for a custom address.
+            5/5 free emails used this week. Resets next week, or tap <strong>Create</strong> (₦50) for a custom address.
           </p>
         )}
 
@@ -244,10 +244,10 @@ export function HomeEmailTab({
             <Loader2 className="h-5 w-5 shrink-0 animate-spin text-[#D4AF37]" />
             <div>
               <p className="text-sm font-bold text-[#1A160D] dark:text-[#FAF6EC]">
-                Preparing your @{emailDomain} mailbox...
+                Creating your @{emailDomain} mailbox...
               </p>
               <p className="mt-0.5 text-xs text-[#6E6552] dark:text-[#A89F8C]">
-                Verifying ad and connecting live inbox
+                Generating unique address and connecting live inbox
               </p>
             </div>
           </div>
@@ -516,7 +516,7 @@ export function HomeEmailTab({
                 </>
               ) : (
                 <>
-                  Tap <strong>Generate</strong> ({dailyRemaining}/5 free today) for an instant{' '}
+                  Tap <strong>Generate</strong> ({dailyRemaining}/{dailyGenerateLimit} free this week) for an instant{' '}
                   <strong>@{emailDomain}</strong> inbox, or <strong>Create</strong> for a custom username.
                 </>
               )}

@@ -83,7 +83,6 @@ import {
 } from './utils/customBackgroundStorage';
 import { CUSTOM_EMAIL_DOMAIN } from './utils/directEmailFallback';
 import { isDeviceOffline, isOfflineNetworkError } from './utils/network';
-import { initVignetteMonitor, triggerAndVerifyVignetteAd } from './utils/vignetteAd';
 import {
   ensureSupabaseClient,
   getActiveSupabaseClient,
@@ -110,7 +109,7 @@ const STORAGE_KEYS = {
   pendingBadgeRef: 'veribox_pending_badge_ref',
   wallpaperSubCache: 'veribox_wallpaper_sub_v1',
   badgeStateCache: 'veribox_badge_state_v1',
-  dailyGenerateQuota: 'veribox_daily_generate_quota_v1',
+  weeklyGenerateQuota: 'veribox_weekly_generate_quota_v1',
   globalBgCache: 'veribox_global_bg_cache_v1',
   numbersLockCache: 'veribox_numbers_lock_cache_v1',
   moderationLockoutCache: 'veribox_moderation_lockout_v1',
@@ -120,39 +119,41 @@ const STORAGE_KEYS = {
   numbersLowestDealsCache: 'veribox_numbers_lowest_deals_v1',
 };
 
-const FREE_DAILY_EMAIL_LIMIT = 5;
+const FREE_WEEKLY_EMAIL_LIMIT = 5;
 const OWNER_ADMIN_EMAIL = 'preciousddkid@gmail.com';
 
-function getLocalDateKey(): string {
+function getLocalWeekKey(): string {
   const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+  const dayOfWeek = (now.getDay() + 6) % 7;
+  const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - dayOfWeek);
+  const y = weekStart.getFullYear();
+  const m = String(weekStart.getMonth() + 1).padStart(2, '0');
+  const d = String(weekStart.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
-function readDailyGenerateCount(userId: string): number {
-  const today = getLocalDateKey();
+function readWeeklyGenerateCount(userId: string): number {
+  const weekKey = getLocalWeekKey();
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.dailyGenerateQuota);
+    const raw = localStorage.getItem(STORAGE_KEYS.weeklyGenerateQuota);
     if (!raw) return 0;
-    const map = JSON.parse(raw) as Record<string, { date?: string; count?: number }>;
+    const map = JSON.parse(raw) as Record<string, { week?: string; count?: number }>;
     const entry = map[userId];
-    if (!entry || entry.date !== today) return 0;
-    return Math.max(0, Math.min(FREE_DAILY_EMAIL_LIMIT, Number(entry.count) || 0));
+    if (!entry || entry.week !== weekKey) return 0;
+    return Math.max(0, Math.min(FREE_WEEKLY_EMAIL_LIMIT, Number(entry.count) || 0));
   } catch {
     return 0;
   }
 }
 
-function writeDailyGenerateCount(userId: string, nextCount: number): number {
-  const today = getLocalDateKey();
-  const clamped = Math.max(0, Math.min(FREE_DAILY_EMAIL_LIMIT, nextCount));
+function writeWeeklyGenerateCount(userId: string, nextCount: number): number {
+  const weekKey = getLocalWeekKey();
+  const clamped = Math.max(0, Math.min(FREE_WEEKLY_EMAIL_LIMIT, nextCount));
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.dailyGenerateQuota);
-    const map = raw ? (JSON.parse(raw) as Record<string, { date?: string; count?: number }>) : {};
-    map[userId] = { date: today, count: clamped };
-    localStorage.setItem(STORAGE_KEYS.dailyGenerateQuota, JSON.stringify(map));
+    const raw = localStorage.getItem(STORAGE_KEYS.weeklyGenerateQuota);
+    const map = raw ? (JSON.parse(raw) as Record<string, { week?: string; count?: number }>) : {};
+    map[userId] = { week: weekKey, count: clamped };
+    localStorage.setItem(STORAGE_KEYS.weeklyGenerateQuota, JSON.stringify(map));
   } catch {
     // Non-blocking
   }
@@ -779,8 +780,8 @@ export default function App() {
   const [emailStreamConnected, setEmailStreamConnected] = useState<boolean>(false);
   const [supabaseRealtimeConnected, setSupabaseRealtimeConnected] = useState<boolean>(false);
   const [lastEmailCheckedAt, setLastEmailCheckedAt] = useState<string | null>(null);
-  const [dailyGenerateUsed, setDailyGenerateUsed] = useState<number>(() =>
-    readDailyGenerateCount(walletUserId)
+  const [weeklyGenerateUsed, setWeeklyGenerateUsed] = useState<number>(() =>
+    readWeeklyGenerateCount(walletUserId)
   );
   const [emailError, setEmailError] = useState<string | null>(null);
   const [generateEmailError, setGenerateEmailError] = useState<string | null>(null);
@@ -899,7 +900,7 @@ export default function App() {
   }, [walletBalance, walletScopeId, walletUserId]);
 
   useEffect(() => {
-    setDailyGenerateUsed(readDailyGenerateCount(walletUserId));
+    setWeeklyGenerateUsed(readWeeklyGenerateCount(walletUserId));
   }, [walletUserId]);
 
   const showToast = useCallback((message: string) => {
@@ -4226,15 +4227,15 @@ export default function App() {
     if (generatingEmail) return;
     setGenerateEmailError(null);
     if (!isOnline || isDeviceOffline()) {
-      const msg = 'You are offline — reconnect to verify the ad and generate an email.';
+      const msg = 'You are offline — reconnect to generate a new email.';
       setGenerateEmailError(msg);
       showToast(msg);
       return;
     }
-    const usedToday = readDailyGenerateCount(walletUserId);
-    setDailyGenerateUsed(usedToday);
-    if (!isOwnerAdmin && usedToday >= FREE_DAILY_EMAIL_LIMIT) {
-      const limitMsg = `Daily free limit reached (${FREE_DAILY_EMAIL_LIMIT}/${FREE_DAILY_EMAIL_LIMIT} today). Resets tomorrow or use Create (₦50).`;
+    const usedThisWeek = readWeeklyGenerateCount(walletUserId);
+    setWeeklyGenerateUsed(usedThisWeek);
+    if (!isOwnerAdmin && usedThisWeek >= FREE_WEEKLY_EMAIL_LIMIT) {
+      const limitMsg = `Weekly free limit reached (${FREE_WEEKLY_EMAIL_LIMIT}/${FREE_WEEKLY_EMAIL_LIMIT} this week). Resets next week or use Create (₦50).`;
       setGenerateEmailError(limitMsg);
       showToast(limitMsg);
       return;
@@ -4243,16 +4244,6 @@ export default function App() {
     setGeneratingEmail(true);
     setEmailError(null);
     try {
-      const adResult = await triggerAndVerifyVignetteAd();
-      if (!adResult.verified) {
-        const blockedMsg =
-          adResult.message ||
-          'Ad verification did not complete. Allow ads and try again to generate an email.';
-        setGenerateEmailError(blockedMsg);
-        showToast(blockedMsg);
-        return;
-      }
-
       const sbToken = await getAuthAccessToken();
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (sbToken) {
@@ -4276,11 +4267,11 @@ export default function App() {
       }
 
       const unlimited = isOwnerAdmin || Boolean(data.ownerUnlimited);
-      let remaining = FREE_DAILY_EMAIL_LIMIT;
+      let remaining = FREE_WEEKLY_EMAIL_LIMIT;
       if (!unlimited) {
-        const nextUsed = writeDailyGenerateCount(walletUserId, usedToday + 1);
-        setDailyGenerateUsed(nextUsed);
-        remaining = Math.max(0, FREE_DAILY_EMAIL_LIMIT - nextUsed);
+        const nextUsed = writeWeeklyGenerateCount(walletUserId, usedThisWeek + 1);
+        setWeeklyGenerateUsed(nextUsed);
+        remaining = Math.max(0, FREE_WEEKLY_EMAIL_LIMIT - nextUsed);
       }
 
       lastFetchedAddressRef.current = null;
@@ -4297,7 +4288,7 @@ export default function App() {
       showToast(
         unlimited
           ? `Generated ${data.address} · Owner Unlimited`
-          : `Generated ${data.address} · ${remaining}/${FREE_DAILY_EMAIL_LIMIT} free left today`
+          : `Generated ${data.address} · ${remaining}/${FREE_WEEKLY_EMAIL_LIMIT} free left this week`
       );
     } catch (err) {
       if (isOfflineNetworkError(err) || isDeviceOffline()) {
@@ -4459,7 +4450,6 @@ export default function App() {
   );
 
   useEffect(() => {
-    initVignetteMonitor();
     if (!isOnline || isDeviceOffline()) return;
     void loadServices();
     void loadLowestDeals();
@@ -5236,8 +5226,8 @@ export default function App() {
             generatingEmail={generatingEmail}
             emailStreamConnected={emailStreamConnected || supabaseRealtimeConnected}
             lastCheckedAt={lastEmailCheckedAt}
-            dailyGenerateUsed={dailyGenerateUsed}
-            dailyGenerateLimit={FREE_DAILY_EMAIL_LIMIT}
+            dailyGenerateUsed={weeklyGenerateUsed}
+            dailyGenerateLimit={FREE_WEEKLY_EMAIL_LIMIT}
             emailError={emailError}
             generateError={generateEmailError}
             countdown={countdown}

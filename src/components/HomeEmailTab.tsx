@@ -38,6 +38,7 @@ interface HomeEmailTabProps {
   dailyGenerateUsed?: number;
   dailyGenerateLimit?: number;
   emailError: string | null;
+  generateError?: string | null;
   countdown?: number;
   autoRefresh: boolean;
   onGenerateEmail: () => void;
@@ -85,6 +86,7 @@ export function HomeEmailTab({
   dailyGenerateUsed = 0,
   dailyGenerateLimit = 5,
   emailError,
+  generateError = null,
   countdown = 3,
   autoRefresh,
   onGenerateEmail,
@@ -227,15 +229,25 @@ export function HomeEmailTab({
           </p>
         )}
 
+        {generateError && (
+          <div
+            role="alert"
+            className="mt-2.5 flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-xs font-semibold text-rose-700 dark:text-rose-200"
+          >
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
+            <span>{generateError}</span>
+          </div>
+        )}
+
         {generatingEmail ? (
           <div className="mt-3.5 flex items-center gap-3 rounded-xl border border-[#D4AF37]/35 bg-[#FAF7F0] p-3.5 dark:bg-[#0B0A07]">
             <Loader2 className="h-5 w-5 shrink-0 animate-spin text-[#D4AF37]" />
             <div>
               <p className="text-sm font-bold text-[#1A160D] dark:text-[#FAF6EC]">
-                Creating your @{emailDomain} mailbox...
+                Preparing your @{emailDomain} mailbox...
               </p>
               <p className="mt-0.5 text-xs text-[#6E6552] dark:text-[#A89F8C]">
-                Generating unique address and connecting live inbox
+                Verifying ad and connecting live inbox
               </p>
             </div>
           </div>

@@ -82,8 +82,8 @@ import {
   type CustomBackgroundState,
 } from './utils/customBackgroundStorage';
 import { CUSTOM_EMAIL_DOMAIN } from './utils/directEmailFallback';
-import { openMonetagDirectLink } from './utils/monetag';
 import { isDeviceOffline, isOfflineNetworkError } from './utils/network';
+import { initVignetteMonitor, triggerAndVerifyVignetteAd } from './utils/vignetteAd';
 import {
   ensureSupabaseClient,
   getActiveSupabaseClient,
@@ -783,6 +783,7 @@ export default function App() {
     readDailyGenerateCount(walletUserId)
   );
   const [emailError, setEmailError] = useState<string | null>(null);
+  const [generateEmailError, setGenerateEmailError] = useState<string | null>(null);
 
   // Profile / Vault state
   const [savedNumbers, setSavedNumbers] = useState<PhoneNumberEntry[]>(() =>
@@ -4223,24 +4224,35 @@ export default function App() {
 
   const handleGenerateCustomEmail = useCallback(async () => {
     if (generatingEmail) return;
+    setGenerateEmailError(null);
     if (!isOnline || isDeviceOffline()) {
-      showToast('You are offline — reconnect to generate a new email.');
+      const msg = 'You are offline — reconnect to verify the ad and generate an email.';
+      setGenerateEmailError(msg);
+      showToast(msg);
       return;
     }
     const usedToday = readDailyGenerateCount(walletUserId);
     setDailyGenerateUsed(usedToday);
     if (!isOwnerAdmin && usedToday >= FREE_DAILY_EMAIL_LIMIT) {
       const limitMsg = `Daily free limit reached (${FREE_DAILY_EMAIL_LIMIT}/${FREE_DAILY_EMAIL_LIMIT} today). Resets tomorrow or use Create (₦50).`;
-      setEmailError(limitMsg);
+      setGenerateEmailError(limitMsg);
       showToast(limitMsg);
       return;
     }
 
-    openMonetagDirectLink('generate_email');
-
     setGeneratingEmail(true);
     setEmailError(null);
     try {
+      const adResult = await triggerAndVerifyVignetteAd();
+      if (!adResult.verified) {
+        const blockedMsg =
+          adResult.message ||
+          'Ad verification did not complete. Allow ads and try again to generate an email.';
+        setGenerateEmailError(blockedMsg);
+        showToast(blockedMsg);
+        return;
+      }
+
       const sbToken = await getAuthAccessToken();
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (sbToken) {
@@ -4292,7 +4304,7 @@ export default function App() {
         showToast('You are offline — reconnect to generate a new email.');
       } else {
         const msg = err instanceof Error ? err.message : `Could not generate @${emailDomain} email`;
-        setEmailError(msg);
+        setGenerateEmailError(msg);
         showToast(msg);
       }
     } finally {
@@ -4447,6 +4459,7 @@ export default function App() {
   );
 
   useEffect(() => {
+    initVignetteMonitor();
     if (!isOnline || isDeviceOffline()) return;
     void loadServices();
     void loadLowestDeals();
@@ -4813,6 +4826,7 @@ export default function App() {
   useEffect(() => {
     if (!isOnline) {
       setEmailError(null);
+      setGenerateEmailError(null);
       setAcquireError(null);
       setAdminError(null);
       setAdminUsersError(null);
@@ -5225,6 +5239,7 @@ export default function App() {
             dailyGenerateUsed={dailyGenerateUsed}
             dailyGenerateLimit={FREE_DAILY_EMAIL_LIMIT}
             emailError={emailError}
+            generateError={generateEmailError}
             countdown={countdown}
             autoRefresh={autoRefresh}
             onGenerateEmail={() =>

@@ -3,6 +3,7 @@ import type { GlobalBackgroundConfig } from '../types';
 export const MONETAG_META_CONTENT = 'ec0ac650f3fbdec308d03bd8b2881c28';
 
 export const BUNDLED_PROMO_VIDEOS: readonly string[] = [
+  '/veribox-ad-video.mp4',
   '/backgrounds/bg0-mx30ifvo-575554.mov',
   '/backgrounds/bg1-mx30j2y1-1a3ecb.mov',
   '/backgrounds/bg2-mx30jqdm-13d6b9.mov',
@@ -21,6 +22,8 @@ export function collectAvailableGenerationVideos(
     list.push(clean);
   };
 
+  addUrl('/veribox-ad-video.mp4');
+
   if (globalBgConfig?.slots) {
     for (const slot of globalBgConfig.slots) {
       if (slot && slot.type === 'video' && slot.url && !slot.mediaMissing) {
@@ -36,8 +39,10 @@ export function collectAvailableGenerationVideos(
   return list;
 }
 
-export function triggerMonetagSDK(placement: 'generate_email' | 'generate_gmail'): void {
-  if (typeof window === 'undefined') return;
+export async function triggerMonetagSDK(
+  placement: 'generate_email'
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
 
   try {
     window.dispatchEvent(
@@ -58,11 +63,14 @@ export function triggerMonetagSDK(placement: 'generate_email' | 'generate_gmail'
     const sdkKeys = Object.keys(winRecord).filter(
       (key) => /^show_\d+$/i.test(key) && typeof winRecord[key] === 'function'
     );
-    for (const key of sdkKeys) {
-      const fn = winRecord[key] as () => unknown;
-      Promise.resolve(fn()).catch(() => {});
+    if (sdkKeys.length > 0) {
+      const fn = winRecord[sdkKeys[0]] as () => Promise<unknown> | unknown;
+      await Promise.resolve(fn());
+      return true;
     }
   } catch {
-    // Non-blocking if no runtime Monetag zone script is loaded yet
+    // Fall through to full-screen in-app video player
   }
+
+  return false;
 }

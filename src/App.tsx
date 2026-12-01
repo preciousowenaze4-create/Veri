@@ -785,8 +785,7 @@ export default function App() {
   );
   const [emailError, setEmailError] = useState<string | null>(null);
   const [generateVideoModalOpen, setGenerateVideoModalOpen] = useState<boolean>(false);
-  const [generateVideoModalLabel, setGenerateVideoModalLabel] = useState<string>('Generate Email');
-  const generateVideoResolveRef = useRef<((proceed: boolean) => void) | null>(null);
+  const generateVideoResolveRef = useRef<(() => void) | null>(null);
 
   // Profile / Vault state
   const [savedNumbers, setSavedNumbers] = useState<PhoneNumberEntry[]>(() =>
@@ -4225,19 +4224,15 @@ export default function App() {
     [isOnline, activeEmail, applyInboxSnapshot, getAuthAccessToken]
   );
 
-  const requestPreGenerateVideo = useCallback(
-    (label = 'Generate Email'): Promise<boolean> => {
-      return new Promise((resolve) => {
-        if (generateVideoResolveRef.current) {
-          generateVideoResolveRef.current(false);
-        }
-        generateVideoResolveRef.current = resolve;
-        setGenerateVideoModalLabel(label);
-        setGenerateVideoModalOpen(true);
-      });
-    },
-    []
-  );
+  const requestPreGenerateVideo = useCallback((): Promise<void> => {
+    return new Promise((resolve) => {
+      if (generateVideoResolveRef.current) {
+        generateVideoResolveRef.current();
+      }
+      generateVideoResolveRef.current = resolve;
+      setGenerateVideoModalOpen(true);
+    });
+  }, []);
 
   const handleGenerateCustomEmail = useCallback(async () => {
     if (!isOnline || isDeviceOffline()) {
@@ -4253,9 +4248,10 @@ export default function App() {
       return;
     }
 
-    triggerMonetagSDK('generate_email');
-    const proceed = await requestPreGenerateVideo('Generate Email');
-    if (!proceed) return;
+    const handledByMonetagSdk = await triggerMonetagSDK('generate_email');
+    if (!handledByMonetagSdk) {
+      await requestPreGenerateVideo();
+    }
 
     setGeneratingEmail(true);
     setEmailError(null);
@@ -5343,7 +5339,6 @@ export default function App() {
             }}
             onCancel={() => setActiveTab('home')}
             onShowToast={showToast}
-            onBeforeGenerateVideo={requestPreGenerateVideo}
           />
         )}
 
@@ -5723,19 +5718,11 @@ export default function App() {
       open={generateVideoModalOpen}
       videoSources={collectAvailableGenerationVideos(globalBgConfig)}
       emailDomain={emailDomain}
-      isOwnerAdmin={isOwnerAdmin}
-      actionLabel={generateVideoModalLabel}
-      onCancel={() => {
+      onComplete={() => {
         setGenerateVideoModalOpen(false);
         const resFn = generateVideoResolveRef.current;
         generateVideoResolveRef.current = null;
-        resFn?.(false);
-      }}
-      onContinue={() => {
-        setGenerateVideoModalOpen(false);
-        const resFn = generateVideoResolveRef.current;
-        generateVideoResolveRef.current = null;
-        resFn?.(true);
+        resFn?.();
       }}
     />
     </>

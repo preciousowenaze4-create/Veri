@@ -27,6 +27,7 @@ import {
   PhoneNotificationAccessBanner,
   RealtimeNotificationCenter,
 } from './components/RealtimeNotificationCenter';
+import { SecurityPasswordModal } from './components/SecurityPasswordModal';
 import { SmsTab } from './components/SmsTab';
 import { TopBar } from './components/TopBar';
 import { VerifiedBadgeModal } from './components/VerifiedBadgeModal';
@@ -306,6 +307,8 @@ export default function App() {
   const [authHydrated, setAuthHydrated] = useState<boolean>(() => Boolean(readCachedAuthUser()));
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authActionReason, setAuthActionReason] = useState<string | null>(null);
+  const [securityPasswordDismissedUid, setSecurityPasswordDismissedUid] = useState<string | null>(null);
+  const [passwordRecoveryMode, setPasswordRecoveryMode] = useState<boolean>(false);
   const pendingAuthActionRef = useRef<(() => void) | null>(null);
   const handledManualAuthRef = useRef<boolean>(false);
 
@@ -2567,6 +2570,8 @@ export default function App() {
     setActiveTab((prev) => (prev === 'admin' ? 'home' : prev));
     setAuthModalOpen(false);
     setAuthActionReason(null);
+    setSecurityPasswordDismissedUid(null);
+    setPasswordRecoveryMode(false);
     showToast('Signed out');
     void checkModerationStatus(wasStrictlyLocked ? lockedEmail : undefined);
   }, [showToast, checkModerationStatus, moderationLockout, authUser?.email]);
@@ -2630,9 +2635,13 @@ export default function App() {
         setAuthUser(nextUser);
         writeCachedAuthUser(nextUser);
 
-        if (nextUser && (event === 'SIGNED_IN' || event === 'USER_UPDATED')) {
+        if (nextUser && (event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'PASSWORD_RECOVERY')) {
           setAuthModalOpen(false);
           setAuthActionReason(null);
+          if (event === 'PASSWORD_RECOVERY') {
+            setPasswordRecoveryMode(true);
+            setActiveTab('home');
+          }
           if (nextUser.email) {
             writeLastAuthEmail(nextUser.email);
           }
@@ -2664,6 +2673,8 @@ export default function App() {
           pendingAuthActionRef.current = null;
           writeCachedAuthUser(null);
           setWalletBalance(0);
+          setSecurityPasswordDismissedUid(null);
+          setPasswordRecoveryMode(false);
         }
       });
 
@@ -5021,6 +5032,50 @@ export default function App() {
             }
             pending();
           }
+        }}
+      />
+
+      <SecurityPasswordModal
+        open={Boolean(
+          isOnline &&
+            authHydrated &&
+            authUser &&
+            !authModalOpen &&
+            !moderationLockout?.blocked &&
+            (passwordRecoveryMode ||
+              ((authUser.app_metadata?.provider === 'google' ||
+                (Array.isArray(authUser.identities) &&
+                  authUser.identities.some((i) => i.provider === 'google'))) &&
+                !Boolean(authUser.user_metadata?.has_app_password) &&
+                !(
+                  Array.isArray(authUser.identities) &&
+                  authUser.identities.some((i) => i.provider === 'email')
+                ) &&
+                securityPasswordDismissedUid !== authUser.id))
+        )}
+        userEmail={authUser?.email || ''}
+        isRecoveryMode={passwordRecoveryMode}
+        getAuthToken={getAuthAccessToken}
+        onDismiss={() => {
+          setPasswordRecoveryMode(false);
+          if (authUser?.id) {
+            setSecurityPasswordDismissedUid(authUser.id);
+          }
+        }}
+        onSuccess={(message) => {
+          setPasswordRecoveryMode(false);
+          if (authUser?.id) {
+            setSecurityPasswordDismissedUid(authUser.id);
+          }
+          void ensureSupabaseClient().then(async (client) => {
+            if (!client) return;
+            const { data } = await client.auth.getUser().catch(() => ({ data: { user: null } }));
+            if (data?.user) {
+              setAuthUser(data.user);
+              writeCachedAuthUser(data.user);
+            }
+          });
+          showToast(message);
         }}
       />
 

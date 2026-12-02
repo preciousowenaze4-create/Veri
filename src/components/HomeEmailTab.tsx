@@ -187,12 +187,12 @@ export function HomeEmailTab({
           )}
         </div>
 
-        {/* Straight 3-Column Row: Phone Number -> Create -> Generate */}
-        <div className="mt-3 grid grid-cols-3 gap-2">
+        {/* Straight 3-Column Row: Phone Number -> Create -> Generate Email */}
+        <div className="mt-3 grid grid-cols-[0.95fr_0.82fr_1.23fr] gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={onGoToNumbers}
-            className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/30 px-2 text-[11px] sm:text-xs font-bold text-[#4F4736] hover:bg-[#D4AF37]/10 whitespace-nowrap cursor-pointer dark:text-[#F5D77A]"
+            className="inline-flex h-10 w-full items-center justify-center gap-1 rounded-xl border border-[#D4AF37]/30 px-1.5 sm:px-2 text-[10.5px] sm:text-xs font-bold text-[#4F4736] hover:bg-[#D4AF37]/10 whitespace-nowrap cursor-pointer dark:text-[#F5D77A]"
           >
             <Phone className="h-3.5 w-3.5 shrink-0" />
             <span>Phone No.</span>
@@ -202,7 +202,7 @@ export function HomeEmailTab({
           <button
             type="button"
             onClick={onGoToCreate}
-            className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-[#D4AF37]/45 bg-[#D4AF37]/15 px-2 text-[11px] sm:text-xs font-bold text-[#8A6208] hover:bg-[#D4AF37]/25 whitespace-nowrap cursor-pointer dark:text-[#F5D77A]"
+            className="inline-flex h-10 w-full items-center justify-center gap-1 rounded-xl border border-[#D4AF37]/45 bg-[#D4AF37]/15 px-1.5 sm:px-2 text-[10.5px] sm:text-xs font-bold text-[#8A6208] hover:bg-[#D4AF37]/25 whitespace-nowrap cursor-pointer dark:text-[#F5D77A]"
           >
             <MailPlus className="h-3.5 w-3.5 shrink-0" />
             <span>Create</span>
@@ -212,14 +212,14 @@ export function HomeEmailTab({
             type="button"
             onClick={onGenerateEmail}
             disabled={generatingEmail}
-            className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-[#D4AF37] px-2 text-[11px] sm:text-xs font-extrabold text-[#0A0906] hover:bg-[#E5C150] whitespace-nowrap disabled:opacity-60 cursor-pointer shadow-sm"
+            className="inline-flex h-10 w-full items-center justify-center gap-1 rounded-xl bg-[#D4AF37] px-1.5 sm:px-2 text-[10.5px] sm:text-xs font-extrabold text-[#0A0906] hover:bg-[#E5C150] whitespace-nowrap disabled:opacity-60 cursor-pointer shadow-sm"
           >
             {generatingEmail ? (
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
             ) : (
               <Sparkles className="h-3.5 w-3.5 shrink-0" />
             )}
-            <span>{generatingEmail ? 'Wait...' : 'Generate'}</span>
+            <span>{generatingEmail ? 'Generating...' : 'Generate Email'}</span>
           </button>
         </div>
 

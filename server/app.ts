@@ -10243,6 +10243,494 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     });
   });
 
+  // Account auth helper tokens & cooldowns (works cleanly across stateless instances using signed HMAC + Supabase app_metadata)
+  const accountResetCooldowns = new Map<string, number>();
+
+  function signAccountAuthResetToken(payloadObj: Record<string, unknown>): string {
+    const encoded = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+    const sig = crypto
+      .createHmac('sha256', getMailboxSigningSecret())
+      .update(`authrst:${encoded}`)
+      .digest('hex')
+      .slice(0, 36);
+    return `${encoded}.${sig}`;
+  }
+
+  function verifyAccountAuthResetToken<T extends Record<string, unknown>>(rawToken: string): T | null {
+    try {
+      const parts = String(rawToken || '').trim().split('.');
+      if (parts.length !== 2) return null;
+      const [encoded, sig] = parts;
+      if (!encoded || !sig) return null;
+      const expectedSig = crypto
+        .createHmac('sha256', getMailboxSigningSecret())
+        .update(`authrst:${encoded}`)
+        .digest('hex')
+        .slice(0, 36);
+      if (!safeSecretsEqual(sig, expectedSig)) return null;
+      const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as T & {
+        exp?: number;
+      };
+      if (!parsed || typeof parsed.exp !== 'number' || Date.now() > parsed.exp) {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  // Prevent creating duplicate accounts when an email is already registered (Google or Email/Password)
+  app.post('/api/auth/check-signup-email', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!rawEmail || !rawEmail.includes('@')) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    const existing = await findSupabaseUserByEmail(rawEmail);
+    if (!existing) {
+      res.json({ exists: false, authProvider: null });
+      return;
+    }
+    res.json({
+      exists: true,
+      authProvider: existing.authProvider,
+    });
+  });
+
+  // Link or update login password on the caller's authenticated Supabase account (used by Google Sign-In Red Security Modal)
+  app.post('/api/auth/link-password', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    try {
+      const modCheck = await assertCallerNotModerated(req, res);
+      if (!modCheck) return;
+
+      const caller = await getVerifiedSupabaseBearerUser(req);
+      if (!caller || !caller.id) {
+        res.status(401).json({ ok: false, error: 'Please sign in first to set your account password.' });
+        return;
+      }
+
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const confirmPassword =
+        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+      if (password.length < 6) {
+        res.status(400).json({ ok: false, error: 'Password must be at least 6 characters.' });
+        return;
+      }
+      if (password.length > 128) {
+        res.status(400).json({ ok: false, error: 'Password must be 128 characters or fewer.' });
+        return;
+      }
+      if (password !== confirmPassword) {
+        res.status(400).json({ ok: false, error: 'Passwords do not match. Re-enter the same password.' });
+        return;
+      }
+
+      const sb = getSupabaseServerClient();
+      if (!sb) {
+        res.status(503).json({ ok: false, error: 'Authentication service is not configured on server.' });
+        return;
+      }
+
+      const { data: existingLookup, error: lookupErr } = await sb.auth.admin.getUserById(caller.id);
+      if (lookupErr || !existingLookup?.user) {
+        res.status(404).json({ ok: false, error: 'Account not found.' });
+        return;
+      }
+
+      const existingUserMeta = (existingLookup.user.user_metadata || {}) as Record<string, unknown>;
+      const { error: updateErr } = await sb.auth.admin.updateUserById(caller.id, {
+        password,
+        email_confirm: true,
+        user_metadata: {
+          ...existingUserMeta,
+          has_app_password: true,
+          password_set_at: new Date().toISOString(),
+        },
+      });
+
+      if (updateErr) {
+        res.status(500).json({
+          ok: false,
+          error: updateErr.message || 'Could not save account password.',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        email: caller.email,
+        message: 'Security password saved! You can now sign in with Google or Email + Password.',
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Unable to save password right now.',
+      });
+    }
+  });
+
+  // Forgot Password Step 1: Send 6-digit verification code via Resend to account email (connects both Google & Email accounts)
+  app.post('/api/auth/forgot-password/request', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    try {
+      const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        res.status(400).json({ ok: false, error: 'Enter a valid email address.' });
+        return;
+      }
+
+      const matched = await findSupabaseUserByEmail(rawEmail);
+      if (!matched) {
+        res.status(404).json({
+          ok: false,
+          error: 'No account found with this email. Switch to Sign Up to create an account.',
+        });
+        return;
+      }
+
+      const bannedUntilMs = matched.bannedUntil ? Date.parse(matched.bannedUntil) : NaN;
+      const isBanned =
+        matched.appMetadata?.account_status === 'banned' ||
+        (Number.isFinite(bannedUntilMs) && bannedUntilMs > Date.now());
+      if (isBanned) {
+        res.status(403).json({
+          ok: false,
+          error: 'This account is suspended. Use the account lockout appeal option instead.',
+        });
+        return;
+      }
+
+      const now = Date.now();
+      const nextAllowedMs = accountResetCooldowns.get(rawEmail) || 0;
+      if (now < nextAllowedMs) {
+        const waitSec = Math.max(1, Math.ceil((nextAllowedMs - now) / 1000));
+        res.status(429).json({
+          ok: false,
+          error: `Please wait ${waitSec}s before requesting another verification code.`,
+          retryAfterSec: waitSec,
+        });
+        return;
+      }
+
+      const resendApiKey = getResendApiKey();
+      const sb = getSupabaseServerClient();
+      if (!resendApiKey || !sb) {
+        res.status(503).json({
+          ok: false,
+          fallbackToSupabase: true,
+          error: 'Direct code reset email is unavailable on server right now.',
+        });
+        return;
+      }
+
+      const pin = String(crypto.randomInt(100000, 1000000));
+      const { salt: pinSalt, hash: pinHash } = hashEmailPassword(pin);
+      const jti = `arst_${Date.now().toString(36)}_${crypto.randomBytes(10).toString('hex')}`;
+      const expiresAtMs = now + 10 * 60_000;
+
+      const resend = new Resend(resendApiKey);
+      const fromSender = `VeriBox Security <security@${CUSTOM_EMAIL_DOMAIN}>`;
+      const htmlBody = `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; background: #14120D; color: #FAF6EC; border: 1.5px solid #E11D48; border-radius: 16px; padding: 28px;">
+          <p style="margin: 0 0 8px; font-size: 12px; font-weight: 700; color: #FB7185; letter-spacing: 0.06em;">VERIBOX ACCOUNT SECURITY</p>
+          <h2 style="margin: 0 0 12px; color: #FFFFFF; font-size: 20px;">Password Reset Code</h2>
+          <p style="margin: 0 0 18px; font-size: 14px; line-height: 1.6; color: #EAE2CF;">
+            Use this 6-digit code to set or reset the password for <strong style="color: #FFFFFF;">${matched.email}</strong>:
+          </p>
+          <div style="background: #0A0906; border: 1.5px solid #D4AF37; border-radius: 12px; padding: 18px; text-align: center; margin: 0 0 18px;">
+            <span style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 32px; font-weight: 900; letter-spacing: 0.25em; color: #FFE074;">${pin}</span>
+          </div>
+          <p style="margin: 0; font-size: 12px; line-height: 1.6; color: #A89F8C;">
+            This code works for both Google Sign-In and Email Sign-In on your VeriBox account and expires in 10 minutes.
+          </p>
+        </div>
+      `;
+
+      const sendRes = await resend.emails.send({
+        from: fromSender,
+        to: [matched.email],
+        subject: `${pin} is your VeriBox password reset code`,
+        text: `VeriBox Account Security\n\nUse this 6-digit code to set or reset the password for ${matched.email}:\n\n${pin}\n\nThis code expires in 10 minutes.`,
+        html: htmlBody,
+      });
+
+      if (sendRes.error || !sendRes.data?.id) {
+        const errMsg = sendRes.error?.message || 'Could not deliver reset code.';
+        res.status(502).json({ ok: false, fallbackToSupabase: true, error: errMsg });
+        return;
+      }
+
+      await sb.auth.admin.updateUserById(matched.id, {
+        app_metadata: {
+          ...matched.appMetadata,
+          pending_auth_reset_jti: jti,
+          pending_auth_reset_exp: expiresAtMs,
+          pending_auth_reset_attempts: 0,
+        },
+      });
+
+      const challengeToken = signAccountAuthResetToken({
+        typ: 'auth_reset_challenge',
+        jti,
+        uid: matched.id,
+        email: matched.email,
+        pinSalt,
+        pinHash,
+        exp: expiresAtMs,
+      });
+
+      accountResetCooldowns.set(rawEmail, now + 25_000);
+
+      res.json({
+        ok: true,
+        challengeToken,
+        maskedEmail: maskResetDestinationEmail(matched.email),
+        expiresInSeconds: 600,
+        cooldownSeconds: 25,
+        authProvider: matched.authProvider,
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Unable to send password reset code.',
+      });
+    }
+  });
+
+  // Forgot Password Step 2: Verify 6-digit OTP
+  app.post('/api/auth/forgot-password/verify', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    try {
+      const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const challengeToken =
+        typeof req.body?.challengeToken === 'string' ? req.body.challengeToken.trim() : '';
+      const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+
+      if (!rawEmail || !challengeToken || !/^\d{6}$/.test(pin)) {
+        res.status(400).json({ ok: false, error: 'Enter the exact 6-digit code sent to your email.' });
+        return;
+      }
+
+      const payload = verifyAccountAuthResetToken<{
+        typ?: string;
+        jti?: string;
+        uid?: string;
+        email?: string;
+        pinSalt?: string;
+        pinHash?: string;
+        exp?: number;
+      }>(challengeToken);
+
+      if (
+        !payload ||
+        payload.typ !== 'auth_reset_challenge' ||
+        !payload.jti ||
+        !payload.uid ||
+        payload.email !== rawEmail ||
+        !payload.pinSalt ||
+        !payload.pinHash
+      ) {
+        res.status(401).json({
+          ok: false,
+          error: 'Reset session expired. Request a fresh 6-digit code.',
+        });
+        return;
+      }
+
+      const sb = getSupabaseServerClient();
+      if (!sb) {
+        res.status(503).json({ ok: false, error: 'Authentication service is unavailable.' });
+        return;
+      }
+
+      const { data: userLookup, error: lookupErr } = await sb.auth.admin.getUserById(payload.uid);
+      if (lookupErr || !userLookup?.user) {
+        res.status(404).json({ ok: false, error: 'Account not found.' });
+        return;
+      }
+
+      const appMeta = (userLookup.user.app_metadata || {}) as Record<string, unknown>;
+      const pendingJti = typeof appMeta.pending_auth_reset_jti === 'string' ? appMeta.pending_auth_reset_jti : '';
+      const pendingExp = typeof appMeta.pending_auth_reset_exp === 'number' ? appMeta.pending_auth_reset_exp : 0;
+      const attempts =
+        typeof appMeta.pending_auth_reset_attempts === 'number'
+          ? appMeta.pending_auth_reset_attempts
+          : 0;
+
+      if (!pendingJti || pendingJti !== payload.jti || Date.now() > pendingExp) {
+        res.status(410).json({
+          ok: false,
+          error: 'Verification code expired or already used. Request a new code.',
+        });
+        return;
+      }
+
+      if (attempts >= 5) {
+        await sb.auth.admin.updateUserById(payload.uid, {
+          app_metadata: {
+            ...appMeta,
+            pending_auth_reset_jti: null,
+            pending_auth_reset_exp: null,
+            pending_auth_reset_attempts: 0,
+          },
+        });
+        res.status(429).json({
+          ok: false,
+          error: 'Too many wrong attempts. Request a new 6-digit code.',
+        });
+        return;
+      }
+
+      const { hash: enteredHash } = hashEmailPassword(pin, payload.pinSalt);
+      const a = Buffer.from(enteredHash, 'hex');
+      const b = Buffer.from(payload.pinHash, 'hex');
+      const isMatch = a.length === b.length && crypto.timingSafeEqual(a, b);
+
+      if (!isMatch) {
+        const nextAttempts = attempts + 1;
+        const remaining = Math.max(0, 5 - nextAttempts);
+        await sb.auth.admin.updateUserById(payload.uid, {
+          app_metadata: {
+            ...appMeta,
+            pending_auth_reset_attempts: remaining <= 0 ? 0 : nextAttempts,
+            pending_auth_reset_jti: remaining <= 0 ? null : pendingJti,
+            pending_auth_reset_exp: remaining <= 0 ? null : pendingExp,
+          },
+        });
+        if (remaining <= 0) {
+          res.status(429).json({
+            ok: false,
+            error: 'Too many wrong codes. Please request a fresh 6-digit code.',
+          });
+          return;
+        }
+        res.status(401).json({
+          ok: false,
+          error: `Incorrect 6-digit code. ${remaining} ${remaining === 1 ? 'attempt' : 'attempts'} left.`,
+        });
+        return;
+      }
+
+      const resetToken = signAccountAuthResetToken({
+        typ: 'auth_reset_grant',
+        jti: payload.jti,
+        uid: payload.uid,
+        email: rawEmail,
+        exp: Date.now() + 10 * 60_000,
+      });
+
+      res.json({ ok: true, resetToken });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Verification failed.',
+      });
+    }
+  });
+
+  // Forgot Password Step 3: Set new password on the matched account (works for Google & Email users alike)
+  app.post('/api/auth/forgot-password/reset', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    try {
+      const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const resetToken =
+        typeof req.body?.resetToken === 'string' ? req.body.resetToken.trim() : '';
+      const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+      const confirmPassword =
+        typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+      if (!rawEmail || !resetToken) {
+        res.status(400).json({ ok: false, error: 'Reset verification missing. Verify your code again.' });
+        return;
+      }
+      if (newPassword.length < 6 || newPassword.length > 128) {
+        res.status(400).json({ ok: false, error: 'Password must be between 6 and 128 characters.' });
+        return;
+      }
+      if (newPassword !== confirmPassword) {
+        res.status(400).json({ ok: false, error: 'Passwords do not match.' });
+        return;
+      }
+
+      const payload = verifyAccountAuthResetToken<{
+        typ?: string;
+        jti?: string;
+        uid?: string;
+        email?: string;
+        exp?: number;
+      }>(resetToken);
+
+      if (
+        !payload ||
+        payload.typ !== 'auth_reset_grant' ||
+        !payload.jti ||
+        !payload.uid ||
+        payload.email !== rawEmail
+      ) {
+        res.status(401).json({ ok: false, error: 'Invalid or expired password reset session.' });
+        return;
+      }
+
+      const sb = getSupabaseServerClient();
+      if (!sb) {
+        res.status(503).json({ ok: false, error: 'Authentication service is unavailable.' });
+        return;
+      }
+
+      const { data: userLookup, error: lookupErr } = await sb.auth.admin.getUserById(payload.uid);
+      if (lookupErr || !userLookup?.user) {
+        res.status(404).json({ ok: false, error: 'Account not found.' });
+        return;
+      }
+
+      const appMeta = (userLookup.user.app_metadata || {}) as Record<string, unknown>;
+      const userMeta = (userLookup.user.user_metadata || {}) as Record<string, unknown>;
+      if (appMeta.pending_auth_reset_jti !== payload.jti) {
+        res.status(401).json({ ok: false, error: 'This reset session was already used or expired.' });
+        return;
+      }
+
+      const { error: updateErr } = await sb.auth.admin.updateUserById(payload.uid, {
+        password: newPassword,
+        email_confirm: true,
+        app_metadata: {
+          ...appMeta,
+          pending_auth_reset_jti: null,
+          pending_auth_reset_exp: null,
+          pending_auth_reset_attempts: 0,
+        },
+        user_metadata: {
+          ...userMeta,
+          has_app_password: true,
+          password_set_at: new Date().toISOString(),
+        },
+      });
+
+      if (updateErr) {
+        res.status(500).json({
+          ok: false,
+          error: updateErr.message || 'Could not update password.',
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        email: rawEmail,
+        message: 'Password updated! Signing you in...',
+      });
+    } catch (error) {
+      res.status(500).json({
+        ok: false,
+        error: error instanceof Error ? error.message : 'Unable to reset password.',
+      });
+    }
+  });
+
   // Real-time Ban Appeal: Submit registered email + appeal details -> verify account match -> send verification link
   app.post('/api/auth/ban-appeal/submit', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');

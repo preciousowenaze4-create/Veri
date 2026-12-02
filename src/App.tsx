@@ -437,11 +437,33 @@ export default function App() {
   const [allGlobalSlotsBroken, setAllGlobalSlotsBroken] = useState<boolean>(false);
   const activeBgObjectUrlRef = useRef<string | null>(null);
 
-  // When an overlay (Sign In / Get Started or Corner Menu) is open, remove the rest of the homepage
-  // and buttons so only the live wallpaper and modal/drawer stand cleanly on screen without visual clutter.
+  const securityPasswordModalOpen = Boolean(
+    isOnline &&
+      authHydrated &&
+      authUser &&
+      !authModalOpen &&
+      !moderationLockout?.blocked &&
+      (passwordRecoveryMode ||
+        ((authUser.app_metadata?.provider === 'google' ||
+          (Array.isArray(authUser.identities) &&
+            authUser.identities.some((i) => i.provider === 'google'))) &&
+          !Boolean(authUser.user_metadata?.has_app_password) &&
+          !(
+            Array.isArray(authUser.identities) &&
+            authUser.identities.some((i) => i.provider === 'email')
+          ) &&
+          securityPasswordDismissedUid !== authUser.id))
+  );
+
+  // When an overlay or modal (Sign In, Corner Menu, Wallet/Badge/Wallpaper, Security Password) is open,
+  // hide the underlying inbox and bottom bar so only the live wallpaper and active card appear cleanly.
   const isOverlayOpen = Boolean(authModalOpen || drawerOpen);
   const isBackgroundHidden = Boolean(
-    isOverlayOpen || depositModalOpen || wallpaperModalOpen || badgeModalOpen
+    isOverlayOpen ||
+      depositModalOpen ||
+      wallpaperModalOpen ||
+      badgeModalOpen ||
+      securityPasswordModalOpen
   );
 
   const handleChangeBgSourcePreference = useCallback((pref: BackgroundSourcePreference) => {
@@ -4923,8 +4945,12 @@ export default function App() {
               onOpenAuth={() => openAuthModal()}
             />
 
-            <AndroidInstallBanner />
-            <AndroidAutoInstallModal />
+            {!isBackgroundHidden && (
+              <>
+                <AndroidInstallBanner />
+                <AndroidAutoInstallModal />
+              </>
+            )}
 
             {!isOnline && (
               <div className="mx-auto mt-2 w-full max-w-7xl px-3 sm:px-6">
@@ -4935,14 +4961,16 @@ export default function App() {
               </div>
             )}
 
-            <PhoneNotificationAccessBanner
-              userId={walletUserId}
-              email={authUser?.email || activeEmail?.address || null}
-              getAccessToken={getAuthAccessToken}
-              onResult={(_granted, message) => {
-                showToast(message);
-              }}
-            />
+            {!isBackgroundHidden && (
+              <PhoneNotificationAccessBanner
+                userId={walletUserId}
+                email={authUser?.email || activeEmail?.address || null}
+                getAccessToken={getAuthAccessToken}
+                onResult={(_granted, message) => {
+                  showToast(message);
+                }}
+              />
+            )}
           </>
         )}
 
@@ -5036,23 +5064,7 @@ export default function App() {
       />
 
       <SecurityPasswordModal
-        open={Boolean(
-          isOnline &&
-            authHydrated &&
-            authUser &&
-            !authModalOpen &&
-            !moderationLockout?.blocked &&
-            (passwordRecoveryMode ||
-              ((authUser.app_metadata?.provider === 'google' ||
-                (Array.isArray(authUser.identities) &&
-                  authUser.identities.some((i) => i.provider === 'google'))) &&
-                !Boolean(authUser.user_metadata?.has_app_password) &&
-                !(
-                  Array.isArray(authUser.identities) &&
-                  authUser.identities.some((i) => i.provider === 'email')
-                ) &&
-                securityPasswordDismissedUid !== authUser.id))
-        )}
+        open={securityPasswordModalOpen}
         userEmail={authUser?.email || ''}
         isRecoveryMode={passwordRecoveryMode}
         getAuthToken={getAuthAccessToken}

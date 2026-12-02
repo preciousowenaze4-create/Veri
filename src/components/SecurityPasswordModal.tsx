@@ -202,7 +202,7 @@ export function SecurityPasswordModal({
             <div>
               <label
                 htmlFor="sec-new-password"
-                className="mb-1 block text-xs font-bold text-[#4F4736] dark:text-[#E5D7BF]"
+                className="mb-1 block text-xs font-bold text-[#4F4736] dark:text-[#FAF6EC]"
               >
                 New Password
               </label>
@@ -233,7 +233,7 @@ export function SecurityPasswordModal({
             <div>
               <label
                 htmlFor="sec-confirm-password"
-                className="mb-1 block text-xs font-bold text-[#4F4736] dark:text-[#E5D7BF]"
+                className="mb-1 block text-xs font-bold text-[#4F4736] dark:text-[#FAF6EC]"
               >
                 Confirm Password
               </label>
@@ -308,9 +308,9 @@ export function SecurityPasswordModal({
               type="button"
               onClick={onDismiss}
               disabled={saving}
-              className="w-full py-1 text-center text-xs font-semibold text-[#6E6552] hover:text-[#1A160D] cursor-pointer dark:text-[#A89F8C] dark:hover:text-[#FAF6EC]"
+              className="inline-flex min-h-[42px] w-full items-center justify-center rounded-2xl border border-rose-500/40 px-4 py-2 text-xs font-extrabold text-rose-700 hover:bg-rose-500/10 cursor-pointer disabled:opacity-60 dark:text-rose-200"
             >
-              Not now · Remind me on next login
+              Cancel
             </button>
           )}
         </div>

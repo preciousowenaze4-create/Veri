@@ -880,7 +880,11 @@ function getFiveSimApiKey(): string {
     .replace(/^["']|["']$/g, '')
     .replace(/^Bearer\s+/i, '')
     .trim();
-  if (!cleaned || cleaned === 'MY_FIVESIM_API_KEY' || cleaned.startsWith('MY_')) {
+  if (
+    !cleaned ||
+    cleaned === 'MY_FIVESIM_API_KEY' ||
+    cleaned === 'YOUR_FIVESIM_API_KEY'
+  ) {
     console.warn('[VeriBox Warning] FIVESIM_API_KEY is not configured with a live token.');
     return '';
   }
@@ -898,48 +902,129 @@ function getGrizzlyApiKey(): string {
     .replace(/^["']|["']$/g, '')
     .replace(/^api_key=/i, '')
     .trim();
-  if (!cleaned || cleaned === 'MY_GRIZZLYSMS_API_KEY' || cleaned.startsWith('MY_')) {
+  if (
+    !cleaned ||
+    cleaned === 'MY_GRIZZLYSMS_API_KEY' ||
+    cleaned === 'YOUR_GRIZZLYSMS_API_KEY'
+  ) {
     return '';
   }
   return cleaned;
 }
 
-function getBuildFollowsApiKey(): string {
-  const raw = (
-    process.env.BUILDFOLLOWS_API_KEY ||
-    process.env.BUILDFOLLOWS_KEY ||
-    process.env.BUILD_FOLLOWS_API_KEY ||
-    process.env.SMM_API_KEY ||
-    process.env.BUILDFOLLOWS_TOKEN ||
-    ''
-  ).trim();
+const BUILDFOLLOWS_PRIORITY_ENV_NAMES = [
+  'BUILDFOLLOWS_API_KEY',
+  'BUILDFOLLOWS_KEY',
+  'BUILDFOLLOW_API_KEY',
+  'BUILDFOLLOW_KEY',
+  'BUILD_FOLLOWS_API_KEY',
+  'BUILD_FOLLOWS_KEY',
+  'BUILD_FOLLOW_API_KEY',
+  'BUILDFOLLOWS_API',
+  'BUILDFOLLOWS_SECRET',
+  'BUILDFOLLOWS_SECRET_KEY',
+  'BUILDFOLLOWS_TOKEN',
+  'VERIBOX_BUILDFOLLOWS_API_KEY',
+  'VITE_BUILDFOLLOWS_API_KEY',
+  'VITE_BUILDFOLLOWS_KEY',
+  'NEXT_PUBLIC_BUILDFOLLOWS_API_KEY',
+  'SMM_API_KEY',
+  'SMM_PANEL_API_KEY',
+  'SMM_KEY',
+  'SMM_TOKEN',
+  'SOCIAL_BOOST_API_KEY',
+  'VITE_SMM_API_KEY',
+] as const;
+
+const BUILDFOLLOWS_PLACEHOLDER_VALUES = new Set([
+  'MY_BUILDFOLLOWS_API_KEY',
+  'YOUR_BUILDFOLLOWS_API_KEY',
+  'YOUR_API_KEY',
+  'CHANGE_ME',
+  'REPLACE_ME',
+  'NULL',
+  'UNDEFINED',
+]);
+
+let preferredBuildFollowsKey = '';
+
+function cleanBuildFollowsKeyValue(rawValue: string): string {
+  const raw = String(rawValue || '').trim();
   if (!raw) return '';
 
   let cleaned = raw
     .replace(/^["'`]|["'`]$/g, '')
-    .replace(/^(?:BUILDFOLLOWS_API_KEY|BUILDFOLLOWS_KEY|BUILD_FOLLOWS_API_KEY|SMM_API_KEY|api_key|key)\s*=\s*/i, '')
+    .replace(
+      /^(?:BUILDFOLLOWS_API_KEY|BUILDFOLLOWS_KEY|BUILDFOLLOW_API_KEY|BUILD_FOLLOWS_API_KEY|SMM_API_KEY|SMM_KEY|VITE_BUILDFOLLOWS_API_KEY|api_key|key)\s*=\s*/i,
+      ''
+    )
     .replace(/^Bearer\s+/i, '')
     .replace(/^["'`]|["'`]$/g, '')
     .trim();
 
-  if (/^https?:\/\//i.test(cleaned) && /[?&](?:api_)?key=/i.test(cleaned)) {
-    try {
-      const parsed = new URL(cleaned);
-      cleaned = (parsed.searchParams.get('key') || parsed.searchParams.get('api_key') || cleaned).trim();
-    } catch {
-      // keep cleaned
+  if (/^https?:\/\//i.test(cleaned)) {
+    if (/[?&](?:api_)?key=/i.test(cleaned)) {
+      try {
+        const parsed = new URL(cleaned);
+        cleaned = (
+          parsed.searchParams.get('key') ||
+          parsed.searchParams.get('api_key') ||
+          ''
+        ).trim();
+      } catch {
+        return '';
+      }
+    } else {
+      return '';
     }
   }
 
   cleaned = cleaned.replace(/[\r\n\t\s]+/g, '').trim();
-  if (
-    !cleaned ||
-    cleaned === 'MY_BUILDFOLLOWS_API_KEY' ||
-    cleaned.startsWith('MY_')
-  ) {
+  if (!cleaned || BUILDFOLLOWS_PLACEHOLDER_VALUES.has(cleaned.toUpperCase())) {
     return '';
   }
   return cleaned;
+}
+
+function getBuildFollowsApiKeyCandidates(): Array<{ envName: string; key: string }> {
+  const orderedNames = new Set<string>(BUILDFOLLOWS_PRIORITY_ENV_NAMES);
+
+  for (const envName of Object.keys(process.env)) {
+    if (
+      /(?:build.?follow|smm.?panel|smm.?(?:api|key|token)|social.?boost.?(?:api|key|token))/i.test(
+        envName
+      ) &&
+      !/(?:url|endpoint|host|domain|webhook)/i.test(envName)
+    ) {
+      orderedNames.add(envName);
+    }
+  }
+
+  const seenKeys = new Set<string>();
+  const candidates: Array<{ envName: string; key: string }> = [];
+
+  for (const envName of orderedNames) {
+    const rawVal = process.env[envName];
+    if (!rawVal) continue;
+    const key = cleanBuildFollowsKeyValue(rawVal);
+    if (!key || seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    candidates.push({ envName, key });
+  }
+
+  if (preferredBuildFollowsKey) {
+    const idx = candidates.findIndex((c) => c.key === preferredBuildFollowsKey);
+    if (idx > 0) {
+      const [match] = candidates.splice(idx, 1);
+      candidates.unshift(match);
+    }
+  }
+
+  return candidates;
+}
+
+function getBuildFollowsApiKey(): string {
+  return getBuildFollowsApiKeyCandidates()[0]?.key || '';
 }
 
 function getPaystackSecretKey(): string {
@@ -9886,6 +9971,83 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       return value;
     };
 
+    const getSmmHealthCheck = async () => {
+      const candidates = getBuildFollowsApiKeyCandidates();
+      const candidateEnvNames = candidates.map((c) => c.envName);
+      if (candidates.length === 0) {
+        return {
+          configured: false,
+          authenticated: false,
+          matchedEnvName: null as string | null,
+          candidateEnvNames: [] as string[],
+          servicesCount: smmServicesCache?.services.length || 0,
+          currency: smmServicesCache?.providerCurrency || null,
+          error:
+            'No BuildFollows API key environment variable detected on this server (expected BUILDFOLLOWS_API_KEY).',
+        };
+      }
+
+      if (
+        !forceProbe &&
+        smmServicesCache &&
+        smmServicesCache.services.length > 0 &&
+        Date.now() < smmServicesCache.expiresAtMs
+      ) {
+        return {
+          configured: true,
+          authenticated: true,
+          matchedEnvName: candidates[0].envName,
+          candidateEnvNames,
+          servicesCount: smmServicesCache.services.length,
+          currency: smmServicesCache.providerCurrency,
+          error: null as string | null,
+        };
+      }
+
+      let lastErrMsg: string | null = null;
+      for (const candidate of candidates) {
+        try {
+          const balRes = await callBuildFollowsApiRaw<{
+            balance?: string | number;
+            currency?: string;
+          }>({ action: 'balance' }, candidate.key, 3500);
+          preferredBuildFollowsKey = candidate.key;
+          return {
+            configured: true,
+            authenticated: true,
+            matchedEnvName: candidate.envName,
+            candidateEnvNames,
+            servicesCount: smmServicesCache?.services.length || 0,
+            currency: balRes?.currency ? String(balRes.currency).toUpperCase() : 'USD',
+            error: null as string | null,
+          };
+        } catch (err) {
+          lastErrMsg = err instanceof Error ? err.message : 'BuildFollows check failed';
+          if (!/invalid\s*(?:api\s*)?key|bad\s*(?:api\s*)?key|unauthorized|incorrect\s*key/i.test(lastErrMsg)) {
+            return {
+              configured: true,
+              authenticated: false,
+              matchedEnvName: candidate.envName,
+              candidateEnvNames,
+              servicesCount: smmServicesCache?.services.length || 0,
+              currency: null,
+              error: lastErrMsg,
+            };
+          }
+        }
+      }
+
+      return {
+        configured: true,
+        authenticated: false,
+        matchedEnvName: candidates[0]?.envName || null,
+        candidateEnvNames,
+        servicesCount: smmServicesCache?.services.length || 0,
+        currency: null,
+        error: lastErrMsg || 'BuildFollows rejected the configured API key.',
+      };
+    };
+
     const [
       mailboxesProbe,
       messagesProbe,
@@ -9900,6 +10062,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       legacyAuditLogs,
       dnsCheck,
       domainConnection,
+      smmHealth,
     ] = await Promise.all([
       probeTable('mailboxes', 'address, username, domain, account_mode, created_at, is_deleted'),
       probeTable(
@@ -9921,6 +10084,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       fetchLegacyAuditLogs(),
       getDnsCheckCached(),
       getDomainConnectionCached(),
+      getSmmHealthCheck(),
     ]);
 
     const mergedAttemptsMap = new Map<string, InboundAttemptLog>();
@@ -10140,6 +10304,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
         supabaseConfigured,
         supabaseServiceRoleConfigured: serviceRoleConfigured,
       },
+      smmHealth,
       dnsCheck,
       domainConnection,
       connectionErrors,
@@ -15353,13 +15518,19 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     };
   }
 
+  function isBuildFollowsAuthFailure(msg: string): boolean {
+    return /invalid\s*(?:api\s*)?key|bad\s*(?:api\s*)?key|unauthorized|incorrect\s*key/i.test(
+      msg
+    );
+  }
+
   function sanitizeBuildFollowsError(rawMsg: string, apiKey: string): string {
     let msg = String(rawMsg || 'Social boosting request could not be completed.').trim();
     if (apiKey) {
       msg = msg.split(apiKey).join('[redacted]');
     }
     msg = msg.replace(/key=[a-zA-Z0-9_-]+/gi, 'key=[redacted]');
-    if (/invalid\s*(?:api\s*)?key|bad\s*(?:api\s*)?key|unauthorized|incorrect\s*key/i.test(msg)) {
+    if (isBuildFollowsAuthFailure(msg)) {
       return 'Social boosting catalog is refreshing right now. Please tap Refresh or try again shortly.';
     }
     if (/not\s*enough\s*funds|insufficient\s*balance/i.test(msg)) {
@@ -15368,9 +15539,10 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     return msg || 'Social boosting service returned an unexpected error.';
   }
 
-  async function callBuildFollowsApi<T = unknown>(
+  async function callBuildFollowsApiRaw<T = unknown>(
     params: Record<string, string>,
-    apiKey: string
+    apiKey: string,
+    timeoutMs = 7800
   ): Promise<T> {
     const body = new URLSearchParams({
       key: apiKey,
@@ -15381,10 +15553,10 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         Accept: 'application/json',
-        'User-Agent': USER_AGENT,
+        'User-Agent': 'VeriBox-Server/1.0',
       },
       body: body.toString(),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
 
     const rawText = await res.text();
@@ -15400,7 +15572,11 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         parsed && typeof parsed === 'object' && 'error' in parsed
           ? String((parsed as { error?: unknown }).error || '')
           : rawText.slice(0, 200);
-      throw new Error(sanitizeBuildFollowsError(upstreamErr || `HTTP ${res.status}`, apiKey));
+      const err = new Error(upstreamErr || `HTTP ${res.status}`) as Error & {
+        isAuthError?: boolean;
+      };
+      err.isAuthError = res.status === 401 || isBuildFollowsAuthFailure(err.message);
+      throw err;
     }
 
     if (
@@ -15410,9 +15586,10 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       'error' in parsed &&
       (parsed as { error?: unknown }).error
     ) {
-      throw new Error(
-        sanitizeBuildFollowsError(String((parsed as { error?: unknown }).error), apiKey)
-      );
+      const rawErr = String((parsed as { error?: unknown }).error);
+      const err = new Error(rawErr) as Error & { isAuthError?: boolean };
+      err.isAuthError = isBuildFollowsAuthFailure(rawErr);
+      throw err;
     }
 
     if (parsed === null) {
@@ -15420,6 +15597,43 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     }
 
     return parsed as T;
+  }
+
+  async function callBuildFollowsApi<T = unknown>(
+    params: Record<string, string>,
+    preferredKey?: string,
+    timeoutMs = 7800
+  ): Promise<{ data: T; apiKey: string }> {
+    const candidates = getBuildFollowsApiKeyCandidates();
+    if (preferredKey && !candidates.some((c) => c.key === preferredKey)) {
+      candidates.unshift({ envName: 'PREFERRED', key: preferredKey });
+    }
+    if (candidates.length === 0) {
+      throw new Error('Social boosting is temporarily unavailable.');
+    }
+
+    let lastErr: unknown = null;
+    for (const candidate of candidates) {
+      try {
+        const data = await callBuildFollowsApiRaw<T>(params, candidate.key, timeoutMs);
+        preferredBuildFollowsKey = candidate.key;
+        return { data, apiKey: candidate.key };
+      } catch (err) {
+        lastErr = err;
+        const isAuthErr = Boolean(
+          err && typeof err === 'object' && 'isAuthError' in err && (err as { isAuthError?: boolean }).isAuthError
+        );
+        if (isAuthErr) {
+          continue;
+        }
+        const rawMsg = err instanceof Error ? err.message : 'Social boosting request failed.';
+        throw new Error(sanitizeBuildFollowsError(rawMsg, candidate.key));
+      }
+    }
+
+    const fallbackMsg =
+      lastErr instanceof Error ? lastErr.message : 'Social boosting request could not be completed.';
+    throw new Error(sanitizeBuildFollowsError(fallbackMsg, candidates[0]?.key || ''));
   }
 
   async function getBuildFollowsServicesCatalog(forceRefresh = false): Promise<{
@@ -15430,8 +15644,8 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     exchangeRateNgn: number;
     updatedAt: string | null;
   }> {
-    const apiKey = getBuildFollowsApiKey();
-    if (!apiKey) {
+    const candidates = getBuildFollowsApiKeyCandidates();
+    if (candidates.length === 0) {
       return {
         configured: false,
         services: [],
@@ -15453,13 +15667,16 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       };
     }
 
-    const [rawServices, balanceInfo, rates] = await Promise.all([
-      callBuildFollowsApi<Array<Record<string, unknown>>>({ action: 'services' }, apiKey),
-      callBuildFollowsApi<{ balance?: string; currency?: string }>({ action: 'balance' }, apiKey).catch(
-        () => ({ currency: 'USD' })
-      ),
+    const [servicesRes, rates] = await Promise.all([
+      callBuildFollowsApi<Array<Record<string, unknown>>>({ action: 'services' }, undefined, 8000),
       getExchangeRates(),
     ]);
+    const rawServices = servicesRes.data;
+    const balanceInfo = await callBuildFollowsApiRaw<{ balance?: string; currency?: string }>(
+      { action: 'balance' },
+      servicesRes.apiKey,
+      2500
+    ).catch(() => ({ currency: 'USD' }));
 
     const providerCurrency =
       String(balanceInfo?.currency || 'USD')
@@ -15680,7 +15897,10 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       }
 
       try {
-        const addResult = await callBuildFollowsApi<{ order?: number | string; error?: string }>(
+        const { data: addResult, apiKey: usedKey } = await callBuildFollowsApi<{
+          order?: number | string;
+          error?: string;
+        }>(
           {
             action: 'add',
             service: String(svc.service),
@@ -15694,7 +15914,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         if (!Number.isFinite(upstreamOrderId) || upstreamOrderId <= 0) {
           throw new Error(
             addResult?.error
-              ? sanitizeBuildFollowsError(addResult.error, apiKey)
+              ? sanitizeBuildFollowsError(addResult.error, usedKey)
               : 'Upstream provider did not return an order ID.'
           );
         }
@@ -15783,7 +16003,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     }
 
     try {
-      const statusRes = await callBuildFollowsApi<{
+      const { data: statusRes } = await callBuildFollowsApi<{
         charge?: string | number;
         start_count?: string | number | null;
         status?: string;
@@ -15860,7 +16080,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     }
 
     try {
-      const refillRes = await callBuildFollowsApi<{
+      const { data: refillRes } = await callBuildFollowsApi<{
         refill?: number | string;
         status?: string;
         error?: string;

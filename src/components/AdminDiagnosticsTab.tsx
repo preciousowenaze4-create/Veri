@@ -463,6 +463,40 @@ export function AdminDiagnosticsTab({
               </div>
             </div>
 
+            {diagnostics.smmHealth && (
+              <div
+                className={`rounded-xl border p-3 text-xs ${
+                  diagnostics.smmHealth.authenticated
+                    ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-800 dark:text-emerald-200'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold">
+                    Social Boost (BuildFollows API v2):{' '}
+                    {diagnostics.smmHealth.authenticated
+                      ? 'Connected & Authenticated'
+                      : diagnostics.smmHealth.configured
+                        ? 'Env Key Found — Provider Rejected Key'
+                        : 'No API Key Env Detected on Server'}
+                  </span>
+                  <span className="font-mono text-[11px] font-bold">
+                    {diagnostics.smmHealth.matchedEnvName
+                      ? `Env: ${diagnostics.smmHealth.matchedEnvName}`
+                      : 'Expected: BUILDFOLLOWS_API_KEY'}
+                  </span>
+                </div>
+                {diagnostics.smmHealth.error && (
+                  <p className="mt-1 font-mono text-[11px] break-words">
+                    Provider response: {diagnostics.smmHealth.error}
+                    {diagnostics.smmHealth.candidateEnvNames.length > 1
+                      ? ` (checked: ${diagnostics.smmHealth.candidateEnvNames.join(', ')})`
+                      : ''}
+                  </p>
+                )}
+              </div>
+            )}
+
             {!env?.supabaseServiceRoleConfigured && (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
                 <strong>RLS Warning:</strong> <code className="font-mono">SUPABASE_SERVICE_ROLE_KEY</code> is not set on the backend. With Row Level Security enabled on <code className="font-mono">mailboxes</code> and <code className="font-mono">mailbox_messages</code>, the backend cannot write or read inbound emails in Supabase until the service role key is added.

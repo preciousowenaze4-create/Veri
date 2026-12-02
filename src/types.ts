@@ -414,6 +414,15 @@ export interface AdminDiagnosticsResponse {
     supabaseConfigured: boolean;
     supabaseServiceRoleConfigured: boolean;
   };
+  smmHealth?: {
+    configured: boolean;
+    authenticated: boolean;
+    matchedEnvName: string | null;
+    candidateEnvNames: string[];
+    servicesCount: number;
+    currency: string | null;
+    error: string | null;
+  };
   dnsCheck?: AdminDnsCheck;
   domainConnection?: AdminDomainConnectionCheck;
   connectionErrors?: string[];

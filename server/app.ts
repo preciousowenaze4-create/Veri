@@ -10342,7 +10342,8 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       }
 
       const existingUserMeta = (existingLookup.user.user_metadata || {}) as Record<string, unknown>;
-      const { error: updateErr } = await sb.auth.admin.updateUserById(caller.id, {
+      const targetEmail = (caller.email || existingLookup.user.email || '').trim().toLowerCase();
+      const { data: updatedData, error: updateErr } = await sb.auth.admin.updateUserById(caller.id, {
         password,
         email_confirm: true,
         user_metadata: {
@@ -10360,9 +10361,40 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
         return;
       }
 
+      let freshSession: { access_token: string; refresh_token: string } | null = null;
+      let freshUser: unknown = updatedData?.user || null;
+      const publicUrl = String(
+        process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || ''
+      ).trim();
+      const publicAnon = String(
+        process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || ''
+      ).trim();
+      if (publicUrl && publicAnon && targetEmail) {
+        try {
+          const tempAnon = createClient(publicUrl, publicAnon, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          });
+          const { data: signInData } = await tempAnon.auth.signInWithPassword({
+            email: targetEmail,
+            password,
+          });
+          if (signInData?.session?.access_token && signInData?.session?.refresh_token) {
+            freshSession = {
+              access_token: signInData.session.access_token,
+              refresh_token: signInData.session.refresh_token,
+            };
+            freshUser = signInData.user || freshUser;
+          }
+        } catch {
+          // Client will re-authenticate with email + password if needed
+        }
+      }
+
       res.json({
         ok: true,
-        email: caller.email,
+        email: targetEmail,
+        user: freshUser,
+        session: freshSession,
         message: 'Security password saved! You can now sign in with Google or Email + Password.',
       });
     } catch (error) {

@@ -311,6 +311,7 @@ export default function App() {
   const [passwordRecoveryMode, setPasswordRecoveryMode] = useState<boolean>(false);
   const pendingAuthActionRef = useRef<(() => void) | null>(null);
   const handledManualAuthRef = useRef<boolean>(false);
+  const suppressTransientSignOutRef = useRef<boolean>(false);
 
   const [guestWalletId] = useState<string>(() => getOrCreateWalletUserId());
   const isAuthenticated = Boolean(authUser);
@@ -2654,6 +2655,9 @@ export default function App() {
           void client.realtime.setAuth(session.access_token);
         }
         const nextUser = session?.user ?? null;
+        if (!nextUser && suppressTransientSignOutRef.current) {
+          return;
+        }
         setAuthUser(nextUser);
         writeCachedAuthUser(nextUser);
 
@@ -5068,25 +5072,43 @@ export default function App() {
         userEmail={authUser?.email || ''}
         isRecoveryMode={passwordRecoveryMode}
         getAuthToken={getAuthAccessToken}
+        onSavingAuthSession={(saving) => {
+          if (saving) {
+            handledManualAuthRef.current = true;
+            suppressTransientSignOutRef.current = true;
+          } else {
+            window.setTimeout(() => {
+              handledManualAuthRef.current = false;
+              suppressTransientSignOutRef.current = false;
+            }, 1800);
+          }
+        }}
         onDismiss={() => {
           setPasswordRecoveryMode(false);
           if (authUser?.id) {
             setSecurityPasswordDismissedUid(authUser.id);
           }
         }}
-        onSuccess={(message) => {
+        onSuccess={(message, updatedUser) => {
           setPasswordRecoveryMode(false);
-          if (authUser?.id) {
-            setSecurityPasswordDismissedUid(authUser.id);
+          const resolvedUid = updatedUser?.id || authUser?.id;
+          if (resolvedUid) {
+            setSecurityPasswordDismissedUid(resolvedUid);
           }
-          void ensureSupabaseClient().then(async (client) => {
-            if (!client) return;
-            const { data } = await client.auth.getUser().catch(() => ({ data: { user: null } }));
-            if (data?.user) {
-              setAuthUser(data.user);
-              writeCachedAuthUser(data.user);
-            }
-          });
+          if (updatedUser) {
+            setAuthUser(updatedUser);
+            writeCachedAuthUser(updatedUser);
+          } else if (authUser) {
+            const patchedUser: SupabaseUser = {
+              ...authUser,
+              user_metadata: {
+                ...(authUser.user_metadata || {}),
+                has_app_password: true,
+              },
+            };
+            setAuthUser(patchedUser);
+            writeCachedAuthUser(patchedUser);
+          }
           showToast(message);
         }}
       />

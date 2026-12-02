@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { User as SupabaseUser } from '@supabase/supabase-js';
 import {
   AlertCircle,
   CheckCircle2,
@@ -19,8 +20,9 @@ interface SecurityPasswordModalProps {
   userEmail: string;
   isRecoveryMode?: boolean;
   getAuthToken: () => Promise<string | null>;
+  onSavingAuthSession?: (saving: boolean) => void;
   onDismiss: () => void;
-  onSuccess: (message: string) => void;
+  onSuccess: (message: string, updatedUser?: SupabaseUser | null) => void;
 }
 
 export function SecurityPasswordModal({
@@ -28,6 +30,7 @@ export function SecurityPasswordModal({
   userEmail,
   isRecoveryMode = false,
   getAuthToken,
+  onSavingAuthSession,
   onDismiss,
   onSuccess,
 }: SecurityPasswordModalProps) {
@@ -74,8 +77,11 @@ export function SecurityPasswordModal({
     }
 
     setSaving(true);
+    onSavingAuthSession?.(true);
     try {
+      const client = await ensureSupabaseClient();
       const token = await getAuthToken();
+      let updatedUser: SupabaseUser | null = null;
       let savedViaServer = false;
 
       if (token) {
@@ -88,20 +94,52 @@ export function SecurityPasswordModal({
           body: JSON.stringify({ password, confirmPassword }),
         });
 
-        const data = await parseJsonResponse<{ ok?: boolean; error?: string; message?: string }>(res);
+        const data = await parseJsonResponse<{
+          ok?: boolean;
+          email?: string;
+          user?: SupabaseUser | null;
+          session?: { access_token: string; refresh_token: string } | null;
+          error?: string;
+          message?: string;
+        }>(res);
+
         if (res.ok && data.ok) {
           savedViaServer = true;
+          updatedUser = data.user || null;
+
+          if (client) {
+            if (data.session?.access_token && data.session?.refresh_token) {
+              const { data: sessionRes } = await client.auth
+                .setSession({
+                  access_token: data.session.access_token,
+                  refresh_token: data.session.refresh_token,
+                })
+                .catch(() => ({ data: { user: null } }));
+              if (sessionRes?.user) {
+                updatedUser = sessionRes.user;
+              }
+            } else {
+              const resolvedEmail = (data.email || userEmail || '').trim().toLowerCase();
+              if (resolvedEmail) {
+                const { data: signInRes } = await client.auth
+                  .signInWithPassword({ email: resolvedEmail, password })
+                  .catch(() => ({ data: { user: null } }));
+                if (signInRes?.user) {
+                  updatedUser = signInRes.user;
+                }
+              }
+            }
+          }
         } else if (res.status >= 400 && res.status < 500 && data.error) {
           throw new Error(data.error);
         }
       }
 
-      const client = await ensureSupabaseClient();
       if (!savedViaServer) {
         if (!client) {
           throw new Error('Authentication client unavailable. Please try again.');
         }
-        const { error: updateErr } = await client.auth.updateUser({
+        const { data: updateRes, error: updateErr } = await client.auth.updateUser({
           password,
           data: {
             has_app_password: true,
@@ -111,14 +149,16 @@ export function SecurityPasswordModal({
         if (updateErr) {
           throw new Error(updateErr.message || 'Could not save your password.');
         }
-      } else if (client) {
-        await client.auth.refreshSession().catch(() => null);
+        if (updateRes?.user) {
+          updatedUser = updateRes.user;
+        }
       }
 
       onSuccess(
         isRecoveryMode
           ? 'New password saved! Your account is ready.'
-          : 'Security password saved! You can now sign in with Google or Email + Password.'
+          : 'Security password saved! You can now sign in with Google or Email + Password.',
+        updatedUser
       );
     } catch (err) {
       setError(
@@ -130,6 +170,7 @@ export function SecurityPasswordModal({
       );
     } finally {
       setSaving(false);
+      onSavingAuthSession?.(false);
     }
   };
 

@@ -1,4 +1,4 @@
-import { Home, Lock, MailPlus, Phone, Sparkles, User } from 'lucide-react';
+import { Home, Lock, MailPlus, ShoppingBag, Sparkles, User } from 'lucide-react';
 import type { TabId } from '../types';
 
 interface BottomNavProps {
@@ -11,7 +11,7 @@ interface BottomNavProps {
 const NAV_ITEMS: Array<{ id: TabId; label: string; Icon: typeof Home }> = [
   { id: 'home', label: 'Home', Icon: Home },
   { id: 'create', label: 'Create', Icon: MailPlus },
-  { id: 'numbers', label: 'Numbers', Icon: Phone },
+  { id: 'numbers', label: 'Order', Icon: ShoppingBag },
   { id: 'images', label: 'Images', Icon: Sparkles },
   { id: 'profile', label: 'Profile', Icon: User },
 ];

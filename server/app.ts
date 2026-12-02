@@ -904,6 +904,19 @@ function getGrizzlyApiKey(): string {
   return cleaned;
 }
 
+function getBuildFollowsApiKey(): string {
+  const raw = (
+    process.env.BUILDFOLLOWS_API_KEY ||
+    process.env.BUILDFOLLOWS_KEY ||
+    ''
+  ).trim();
+  const cleaned = raw.replace(/^["']|["']$/g, '').trim();
+  if (!cleaned || cleaned === 'MY_BUILDFOLLOWS_API_KEY' || cleaned.startsWith('MY_')) {
+    return '';
+  }
+  return cleaned;
+}
+
 function getPaystackSecretKey(): string {
   const raw = (
     process.env.PAYSTACK_SECRET_KEY ||
@@ -15043,6 +15056,521 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     } catch (err) {
       res.status(502).json({
         error: sanitizeNumberApiError(err instanceof Error ? err.message : 'Action failed'),
+      });
+    }
+  });
+
+  // ==========================================
+  // BuildFollows SMM API v2 (Social Media Boosting)
+  // ==========================================
+  const BUILDFOLLOWS_API_URL = 'https://buildfollows.com/api/v2';
+
+  type SmmPlatformKey =
+    | 'tiktok'
+    | 'instagram'
+    | 'youtube'
+    | 'facebook'
+    | 'twitter'
+    | 'telegram'
+    | 'spotify'
+    | 'threads'
+    | 'discord'
+    | 'other';
+
+  interface NormalizedSmmService {
+    service: number;
+    name: string;
+    category: string;
+    platform: SmmPlatformKey;
+    type?: string;
+    ratePer1000Raw: number;
+    ratePer1000Ngn: number;
+    providerCurrency: string;
+    min: number;
+    max: number;
+    refill?: boolean;
+    cancel?: boolean;
+    dripfeed?: boolean;
+    description?: string;
+  }
+
+  interface StoredSmmOrder {
+    order: number;
+    userId: string;
+    service: number;
+    serviceName: string;
+    category: string;
+    platform: SmmPlatformKey;
+    link: string;
+    quantity: number;
+    chargeNgn: number;
+    status: string;
+    startCount: string | null;
+    remains: string | null;
+    createdAt: string;
+    updatedAt: string;
+  }
+
+  const smmOrdersMap = new Map<number, StoredSmmOrder>();
+  let smmServicesCache: {
+    services: NormalizedSmmService[];
+    categories: string[];
+    providerCurrency: string;
+    exchangeRateNgn: number;
+    updatedAt: string;
+    expiresAtMs: number;
+  } | null = null;
+
+  function detectSmmPlatform(category: string, name: string): SmmPlatformKey {
+    const text = `${category} ${name}`.toLowerCase();
+    if (/\btik\s?tok\b/.test(text)) return 'tiktok';
+    if (/\binstagram\b|\big\b/.test(text)) return 'instagram';
+    if (/\byoutube\b|\byt\b/.test(text)) return 'youtube';
+    if (/\bfacebook\b|\bfb\b/.test(text)) return 'facebook';
+    if (/\btwitter\b|\bx\s+(followers|likes|views|retweets|comments)\b/.test(text)) return 'twitter';
+    if (/\btelegram\b|\btg\b/.test(text)) return 'telegram';
+    if (/\bspotify\b/.test(text)) return 'spotify';
+    if (/\bthreads\b/.test(text)) return 'threads';
+    if (/\bdiscord\b/.test(text)) return 'discord';
+    return 'other';
+  }
+
+  function sanitizeBuildFollowsError(rawMsg: string, apiKey: string): string {
+    let msg = String(rawMsg || 'Social boosting service request failed').trim();
+    if (apiKey) {
+      msg = msg.split(apiKey).join('[redacted]');
+    }
+    msg = msg.replace(/key=[a-zA-Z0-9_-]+/gi, 'key=[redacted]');
+    if (/invalid\s*key|bad\s*key|unauthorized/i.test(msg)) {
+      return 'Social boosting provider key is invalid or needs updating on the server.';
+    }
+    if (/not\s*enough\s*funds|insufficient\s*balance/i.test(msg)) {
+      return 'Social boosting provider balance is currently low. Please try again shortly.';
+    }
+    return msg || 'Social boosting provider returned an error.';
+  }
+
+  async function callBuildFollowsApi<T = unknown>(
+    params: Record<string, string>,
+    apiKey: string
+  ): Promise<T> {
+    const body = new URLSearchParams({
+      key: apiKey,
+      ...params,
+    });
+    const res = await fetch(BUILDFOLLOWS_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json',
+        'User-Agent': USER_AGENT,
+      },
+      body: body.toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const rawText = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      parsed = null;
+    }
+
+    if (!res.ok) {
+      const upstreamErr =
+        parsed && typeof parsed === 'object' && 'error' in parsed
+          ? String((parsed as { error?: unknown }).error || '')
+          : rawText.slice(0, 200);
+      throw new Error(sanitizeBuildFollowsError(upstreamErr || `HTTP ${res.status}`, apiKey));
+    }
+
+    if (
+      parsed &&
+      !Array.isArray(parsed) &&
+      typeof parsed === 'object' &&
+      'error' in parsed &&
+      (parsed as { error?: unknown }).error
+    ) {
+      throw new Error(
+        sanitizeBuildFollowsError(String((parsed as { error?: unknown }).error), apiKey)
+      );
+    }
+
+    if (parsed === null) {
+      throw new Error('Unexpected response from social boosting provider.');
+    }
+
+    return parsed as T;
+  }
+
+  async function getBuildFollowsServicesCatalog(forceRefresh = false): Promise<{
+    configured: boolean;
+    services: NormalizedSmmService[];
+    categories: string[];
+    providerCurrency: string;
+    exchangeRateNgn: number;
+    updatedAt: string | null;
+  }> {
+    const apiKey = getBuildFollowsApiKey();
+    if (!apiKey) {
+      return {
+        configured: false,
+        services: [],
+        categories: [],
+        providerCurrency: 'USD',
+        exchangeRateNgn: await getUsdToNgnRate(),
+        updatedAt: null,
+      };
+    }
+
+    if (!forceRefresh && smmServicesCache && Date.now() < smmServicesCache.expiresAtMs) {
+      return {
+        configured: true,
+        services: smmServicesCache.services,
+        categories: smmServicesCache.categories,
+        providerCurrency: smmServicesCache.providerCurrency,
+        exchangeRateNgn: smmServicesCache.exchangeRateNgn,
+        updatedAt: smmServicesCache.updatedAt,
+      };
+    }
+
+    const [rawServices, balanceInfo, rates] = await Promise.all([
+      callBuildFollowsApi<Array<Record<string, unknown>>>({ action: 'services' }, apiKey),
+      callBuildFollowsApi<{ balance?: string; currency?: string }>({ action: 'balance' }, apiKey).catch(
+        () => ({ currency: 'USD' })
+      ),
+      getExchangeRates(),
+    ]);
+
+    const providerCurrency = String(balanceInfo?.currency || 'USD')
+      .trim()
+      .toUpperCase() || 'USD';
+
+    const list = Array.isArray(rawServices) ? rawServices : [];
+    const normalized: NormalizedSmmService[] = [];
+    const categorySet = new Set<string>();
+
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const serviceId = Number(item.service);
+      const name = String(item.name || '').trim();
+      const category = String(item.category || 'General').trim() || 'General';
+      const rateRaw = Number(item.rate);
+      const min = Math.max(1, Math.floor(Number(item.min) || 1));
+      const max = Math.max(min, Math.floor(Number(item.max) || min));
+
+      if (!Number.isFinite(serviceId) || serviceId <= 0 || !name) continue;
+      if (!Number.isFinite(rateRaw) || rateRaw <= 0) continue;
+
+      const usdPer1000 = convertCurrencyAmountToUsd(rateRaw, providerCurrency, rates);
+      const ratePer1000Ngn =
+        providerCurrency === 'NGN'
+          ? Math.max(1, Math.round(rateRaw))
+          : Math.max(1, Math.round(usdPer1000 * rates.NGN));
+
+      categorySet.add(category);
+      normalized.push({
+        service: serviceId,
+        name,
+        category,
+        platform: detectSmmPlatform(category, name),
+        type: typeof item.type === 'string' ? item.type : undefined,
+        ratePer1000Raw: rateRaw,
+        ratePer1000Ngn,
+        providerCurrency,
+        min,
+        max,
+        refill: Boolean(item.refill),
+        cancel: Boolean(item.cancel),
+        dripfeed: Boolean(item.dripfeed),
+        description:
+          typeof item.desc === 'string'
+            ? item.desc
+            : typeof item.description === 'string'
+              ? item.description
+              : undefined,
+      });
+    }
+
+    const updatedAt = new Date().toISOString();
+    smmServicesCache = {
+      services: normalized,
+      categories: Array.from(categorySet),
+      providerCurrency,
+      exchangeRateNgn: rates.NGN,
+      updatedAt,
+      expiresAtMs: Date.now() + 5 * 60_000,
+    };
+
+    return {
+      configured: true,
+      services: normalized,
+      categories: smmServicesCache.categories,
+      providerCurrency,
+      exchangeRateNgn: rates.NGN,
+      updatedAt,
+    };
+  }
+
+  app.get('/api/smm/services', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    try {
+      const catalog = await getBuildFollowsServicesCatalog(forceRefresh);
+      if (!catalog.configured) {
+        res.json({
+          configured: false,
+          services: [],
+          categories: [],
+          providerCurrency: catalog.providerCurrency,
+          exchangeRateNgn: catalog.exchangeRateNgn,
+          updatedAt: null,
+          error: 'Social media boosting is not configured on the server yet.',
+        });
+        return;
+      }
+      res.json(catalog);
+    } catch (err) {
+      res.status(502).json({
+        configured: Boolean(getBuildFollowsApiKey()),
+        services: smmServicesCache?.services || [],
+        categories: smmServicesCache?.categories || [],
+        error: err instanceof Error ? err.message : 'Unable to load boosting services right now.',
+      });
+    }
+  });
+
+  app.post('/api/smm/order', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const caller = await assertCallerNotModerated(req, res);
+    if (!caller) return;
+
+    const verifiedUser = await getVerifiedSupabaseBearerUser(req);
+    if (!verifiedUser || !verifiedUser.id) {
+      res.status(401).json({ error: 'Please sign in first to place a social media boost order.' });
+      return;
+    }
+
+    const apiKey = getBuildFollowsApiKey();
+    if (!apiKey) {
+      res.status(503).json({ error: 'Social media boosting is not configured on the server yet.' });
+      return;
+    }
+
+    const serviceId = Math.floor(Number(req.body?.service));
+    const rawLink = typeof req.body?.link === 'string' ? req.body.link.trim() : '';
+    const quantity = Math.floor(Number(req.body?.quantity));
+
+    if (!Number.isFinite(serviceId) || serviceId <= 0) {
+      res.status(400).json({ error: 'Select a valid boost service first.' });
+      return;
+    }
+    if (!rawLink || rawLink.length < 3 || rawLink.length > 500) {
+      res.status(400).json({ error: 'Enter a valid profile or post link (e.g. https://...).' });
+      return;
+    }
+    if (/^(javascript|data|vbscript):/i.test(rawLink)) {
+      res.status(400).json({ error: 'Invalid link format.' });
+      return;
+    }
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      res.status(400).json({ error: 'Enter a valid order quantity.' });
+      return;
+    }
+
+    try {
+      let catalog = await getBuildFollowsServicesCatalog(false);
+      let svc = catalog.services.find((s) => s.service === serviceId);
+      if (!svc) {
+        catalog = await getBuildFollowsServicesCatalog(true);
+        svc = catalog.services.find((s) => s.service === serviceId);
+      }
+      if (!svc) {
+        res.status(404).json({ error: 'Selected service was not found. Refresh services and try again.' });
+        return;
+      }
+
+      if (quantity < svc.min || quantity > svc.max) {
+        res.status(400).json({
+          error: `Quantity for this service must be between ${svc.min.toLocaleString()} and ${svc.max.toLocaleString()}.`,
+        });
+        return;
+      }
+
+      const chargeNgn = Math.max(1, Math.round((svc.ratePer1000Ngn / 1000) * quantity));
+      const balInfo = await getUserWalletBalance(verifiedUser.id, verifiedUser.email);
+      const pendingHoldNgn = getPendingHoldTotalForUser(verifiedUser.id);
+      const currentBal = typeof balInfo.balance === 'number' ? balInfo.balance : 0;
+      const availableBalance = Math.max(0, currentBal - pendingHoldNgn);
+
+      if (availableBalance < chargeNgn) {
+        res.status(402).json({
+          error: `Insufficient wallet balance (₦${chargeNgn.toLocaleString()} required, available ₦${availableBalance.toLocaleString()}). Deposit into your wallet first.`,
+          requiredNgn: chargeNgn,
+          availableBalance,
+        });
+        return;
+      }
+
+      const orderRef = `smm-${Date.now().toString(36)}-${crypto.randomBytes(5).toString('hex')}`;
+      const debitRes = await adjustUserWalletBalance({
+        userId: verifiedUser.id,
+        email: verifiedUser.email,
+        deltaNgn: -chargeNgn,
+        reference: orderRef,
+        details: `Social Boost #${svc.service}: ${svc.name.slice(0, 60)} (${quantity.toLocaleString()})`,
+      });
+
+      if (debitRes.insufficient) {
+        res.status(402).json({
+          error: `Insufficient wallet balance (₦${chargeNgn.toLocaleString()} required).`,
+          requiredNgn: chargeNgn,
+          availableBalance: debitRes.balance ?? 0,
+        });
+        return;
+      }
+
+      try {
+        const addResult = await callBuildFollowsApi<{ order?: number | string; error?: string }>(
+          {
+            action: 'add',
+            service: String(svc.service),
+            link: rawLink,
+            quantity: String(quantity),
+          },
+          apiKey
+        );
+
+        const upstreamOrderId = Number(addResult?.order);
+        if (!Number.isFinite(upstreamOrderId) || upstreamOrderId <= 0) {
+          throw new Error(
+            addResult?.error
+              ? sanitizeBuildFollowsError(addResult.error, apiKey)
+              : 'Upstream provider did not return an order ID.'
+          );
+        }
+
+        const nowIso = new Date().toISOString();
+        const stored: StoredSmmOrder = {
+          order: upstreamOrderId,
+          userId: verifiedUser.id,
+          service: svc.service,
+          serviceName: svc.name,
+          category: svc.category,
+          platform: svc.platform,
+          link: rawLink,
+          quantity,
+          chargeNgn,
+          status: 'Pending',
+          startCount: null,
+          remains: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        smmOrdersMap.set(upstreamOrderId, stored);
+
+        res.json({
+          ok: true,
+          order: stored,
+          walletBalance: debitRes.balance,
+        });
+      } catch (upstreamErr) {
+        const refundRes = await adjustUserWalletBalance({
+          userId: verifiedUser.id,
+          email: verifiedUser.email,
+          deltaNgn: chargeNgn,
+          reference: `${orderRef}-refund`,
+          details: `Refund for failed Social Boost #${svc.service}`,
+        });
+        res.status(502).json({
+          error:
+            upstreamErr instanceof Error
+              ? upstreamErr.message
+              : 'Social boost order failed — your wallet was refunded.',
+          walletBalance: refundRes.balance,
+        });
+      }
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to submit social boost order.',
+      });
+    }
+  });
+
+  app.post('/api/smm/status', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const caller = await assertCallerNotModerated(req, res);
+    if (!caller) return;
+
+    const verifiedUser = await getVerifiedSupabaseBearerUser(req);
+    if (!verifiedUser || !verifiedUser.id) {
+      res.status(401).json({ error: 'Sign in required to check order status.' });
+      return;
+    }
+
+    const apiKey = getBuildFollowsApiKey();
+    if (!apiKey) {
+      res.status(503).json({ error: 'Social boosting service is unavailable right now.' });
+      return;
+    }
+
+    const orderId = Math.floor(Number(req.body?.order));
+    if (!Number.isFinite(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Invalid boost order ID.' });
+      return;
+    }
+
+    const stored = smmOrdersMap.get(orderId);
+    if (stored && stored.userId !== verifiedUser.id && verifiedUser.email !== OWNER_ADMIN_EMAIL) {
+      res.status(403).json({ error: 'You do not have permission to view this order.' });
+      return;
+    }
+
+    try {
+      const statusRes = await callBuildFollowsApi<{
+        charge?: string | number;
+        start_count?: string | number | null;
+        status?: string;
+        remains?: string | number | null;
+        currency?: string;
+      }>(
+        {
+          action: 'status',
+          order: String(orderId),
+        },
+        apiKey
+      );
+
+      const nextStatus = String(statusRes?.status || 'Pending').trim() || 'Pending';
+      const startCount =
+        statusRes?.start_count !== undefined && statusRes?.start_count !== null
+          ? String(statusRes.start_count)
+          : null;
+      const remains =
+        statusRes?.remains !== undefined && statusRes?.remains !== null
+          ? String(statusRes.remains)
+          : null;
+
+      if (stored) {
+        stored.status = nextStatus;
+        stored.startCount = startCount;
+        stored.remains = remains;
+        stored.updatedAt = new Date().toISOString();
+      }
+
+      res.json({
+        ok: true,
+        order: orderId,
+        status: nextStatus,
+        startCount,
+        remains,
+        charge: statusRes?.charge !== undefined ? String(statusRes.charge) : null,
+        currency: statusRes?.currency || null,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to fetch order status right now.',
       });
     }
   });

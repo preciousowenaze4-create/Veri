@@ -15,9 +15,11 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  ShoppingBag,
   Smartphone,
   Sparkles,
   Trash2,
+  TrendingUp,
   Volume2,
   VolumeX,
   Wallet,
@@ -31,10 +33,13 @@ import type {
   NumberProviderQuote,
   NumberServiceOption,
   PrivateNumberOrder,
+  SmmBoostOrder,
+  SmmServiceOption,
 } from '../types';
 import { formatRelativeTime } from '../utils/clipboard';
 import { AppLogo } from './AppLogo';
 import { CountryFlag } from './CountryFlag';
+import { SocialBoostPanel } from './SocialBoostPanel';
 
 interface SmsTabProps {
   fiveSimConfigured: boolean;
@@ -84,6 +89,20 @@ interface SmsTabProps {
     label: string,
     otpMeta?: { source: string; channel: 'SMS' | 'Email' }
   ) => void;
+  smmConfigured: boolean;
+  smmLoading: boolean;
+  smmServicesError: string | null;
+  smmServices: SmmServiceOption[];
+  smmOrders: SmmBoostOrder[];
+  smmSubmitting: boolean;
+  smmCheckingOrderId: number | null;
+  onRefreshSmmServices: () => void;
+  onPlaceSmmOrder: (payload: {
+    service: number;
+    link: string;
+    quantity: number;
+  }) => Promise<{ ok: boolean; error?: string; order?: SmmBoostOrder }>;
+  onCheckSmmStatus: (orderId: number) => Promise<void>;
 }
 
 const QUANTITY_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -236,7 +255,18 @@ export function SmsTab({
   onReuseFromHistory,
   onDeleteFromHistory,
   onCopyText,
+  smmConfigured,
+  smmLoading,
+  smmServicesError,
+  smmServices,
+  smmOrders,
+  smmSubmitting,
+  smmCheckingOrderId,
+  onRefreshSmmServices,
+  onPlaceSmmOrder,
+  onCheckSmmStatus,
 }: SmsTabProps) {
+  const [orderSection, setOrderSection] = useState<'phone' | 'boost'>('phone');
   const [appDropdownOpen, setAppDropdownOpen] = useState(false);
   const [appSearch, setAppSearch] = useState('');
   const [countryDropdownOpen, setCountryDropdownOpen] = useState(false);
@@ -406,57 +436,121 @@ export function SmsTab({
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
-      {/* Top Mode Switcher: Get Number | History */}
-      <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#D4AF37]/25 bg-white p-1.5 dark:bg-[#14120D]">
-        <button
-          type="button"
-          onClick={() =>
-            onChangeViewMode(
-              viewMode === 'history'
-                ? activeOrders.length > 0
-                  ? 'receiver'
-                  : 'setup'
-                : viewMode
-            )
-          }
-          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap ${
-            viewMode !== 'history'
-              ? 'bg-[#D4AF37] text-[#0A0906]'
-              : 'text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8]'
-          }`}
-        >
-          <Smartphone className="h-3.5 w-3.5 shrink-0" />
-          <span>Get Number</span>
-        </button>
+      {/* Order Section Header + Phone Number vs Social Media Boost Switcher */}
+      <section className="rounded-3xl border border-[#D4AF37]/30 bg-white p-4 shadow-lg sm:p-5 dark:bg-[#14120D]">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="flex items-center gap-2 font-display text-xl font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+              <ShoppingBag className="h-5 w-5 text-[#D4AF37]" />
+              <span>Order</span>
+            </h1>
+            <p className="mt-1 text-xs leading-relaxed text-[#6E6552] dark:text-[#A89F8C]">
+              Buy a dedicated phone number for SMS verification or boost your social media account
+              (TikTok, Instagram, YouTube followers, likes &amp; more) right here.
+            </p>
+          </div>
+        </div>
 
-        <button
-          type="button"
-          onClick={() => onChangeViewMode('history')}
-          className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap ${
-            viewMode === 'history'
-              ? 'bg-[#D4AF37] text-[#0A0906]'
-              : 'text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8]'
-          }`}
-        >
-          <History className="h-3.5 w-3.5 shrink-0" />
-          <span>History ({numberHistory.length})</span>
-        </button>
-      </div>
+        <div className="mt-3.5 grid grid-cols-2 gap-1.5 rounded-2xl border border-[#D4AF37]/25 bg-[#FAF7F0] p-1.5 dark:bg-[#0B0A07]">
+          <button
+            type="button"
+            onClick={() => setOrderSection('phone')}
+            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
+              orderSection === 'phone'
+                ? 'bg-[#D4AF37] text-[#0A0906]'
+                : 'text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8]'
+            }`}
+          >
+            <Smartphone className="h-3.5 w-3.5 shrink-0" />
+            <span>Phone Number</span>
+          </button>
 
-      {/* VIEW 1: PROGRESSIVE SETUP (1. Select App -> 2. Select Country sorted by Lowest Price -> 3. Quantity & Continue) */}
-      {viewMode === 'setup' && (
-        <section className="rounded-3xl border border-[#D4AF37]/30 bg-white p-5 shadow-lg sm:p-6 dark:bg-[#14120D]">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h1 className="flex items-center gap-2 font-display text-xl font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
-                <span>Get a Dedicated Phone Number</span>
-                {numbersLocked && (
-                  <Lock
-                    aria-label="Locked"
-                    className="h-4 w-4 shrink-0 text-[#D4AF37]"
-                  />
-                )}
-              </h1>
+          <button
+            type="button"
+            onClick={() => setOrderSection('boost')}
+            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
+              orderSection === 'boost'
+                ? 'bg-[#D4AF37] text-[#0A0906]'
+                : 'text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8]'
+            }`}
+          >
+            <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+            <span>Social Boost</span>
+          </button>
+        </div>
+      </section>
+
+      {orderSection === 'boost' ? (
+        <SocialBoostPanel
+          isOnline={isOnline}
+          configured={smmConfigured}
+          loadingServices={smmLoading}
+          servicesError={smmServicesError}
+          services={smmServices}
+          orders={smmOrders}
+          walletBalance={typeof walletBalance === 'number' ? walletBalance : 0}
+          reservedBalance={reservedBalance}
+          submittingOrder={smmSubmitting}
+          checkingOrderId={smmCheckingOrderId}
+          onRefreshServices={onRefreshSmmServices}
+          onOpenDeposit={onOpenDeposit}
+          onPlaceOrder={onPlaceSmmOrder}
+          onCheckStatus={onCheckSmmStatus}
+          onCopyText={(val, label) => onCopyText(val, label)}
+        />
+      ) : (
+        <>
+          {/* Top Mode Switcher: Get Number | History */}
+          <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#D4AF37]/25 bg-white p-1.5 dark:bg-[#14120D]">
+            <button
+              type="button"
+              onClick={() =>
+                onChangeViewMode(
+                  viewMode === 'history'
+                    ? activeOrders.length > 0
+                      ? 'receiver'
+                      : 'setup'
+                    : viewMode
+                )
+              }
+              className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap ${
+                viewMode !== 'history'
+                  ? 'bg-[#D4AF37] text-[#0A0906]'
+                  : 'text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8]'
+              }`}
+            >
+              <Smartphone className="h-3.5 w-3.5 shrink-0" />
+              <span>Get Number</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('history')}
+              className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap ${
+                viewMode === 'history'
+                  ? 'bg-[#D4AF37] text-[#0A0906]'
+                  : 'text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8]'
+              }`}
+            >
+              <History className="h-3.5 w-3.5 shrink-0" />
+              <span>History ({numberHistory.length})</span>
+            </button>
+          </div>
+
+          {/* VIEW 1: PROGRESSIVE SETUP (1. Select App -> 2. Select Country sorted by Lowest Price -> 3. Quantity & Continue) */}
+          {viewMode === 'setup' && (
+            <section className="rounded-3xl border border-[#D4AF37]/30 bg-white p-5 shadow-lg sm:p-6 dark:bg-[#14120D]">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="flex items-center gap-2 font-display text-lg font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+                    <span>Buy a Verification Phone Number</span>
+                    {numbersLocked && (
+                      <Lock
+                        aria-label="Locked"
+                        className="h-4 w-4 shrink-0 text-[#D4AF37]"
+                      />
+                    )}
+                  </h2>
               <p className="mt-0.5 text-xs text-[#6E6552] dark:text-[#A89F8C]">
                 {selectedService
                   ? selectedCountry
@@ -1675,6 +1769,8 @@ export function SmsTab({
             )}
           </div>
         </section>
+      )}
+        </>
       )}
     </div>
   );

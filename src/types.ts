@@ -182,6 +182,52 @@ export interface PrivateNumberOrder {
   chargeToken?: string;
 }
 
+export type SmmPlatformId =
+  | 'all'
+  | 'tiktok'
+  | 'instagram'
+  | 'youtube'
+  | 'facebook'
+  | 'twitter'
+  | 'telegram'
+  | 'spotify'
+  | 'threads'
+  | 'discord'
+  | 'other';
+
+export interface SmmServiceOption {
+  service: number;
+  name: string;
+  category: string;
+  platform: Exclude<SmmPlatformId, 'all'>;
+  type?: string;
+  ratePer1000Raw: number;
+  ratePer1000Ngn: number;
+  providerCurrency: string;
+  min: number;
+  max: number;
+  refill?: boolean;
+  cancel?: boolean;
+  dripfeed?: boolean;
+  description?: string;
+}
+
+export interface SmmBoostOrder {
+  order: number;
+  service: number;
+  serviceName: string;
+  category: string;
+  platform: Exclude<SmmPlatformId, 'all'>;
+  link: string;
+  quantity: number;
+  chargeNgn: number;
+  status: string;
+  startCount?: string | null;
+  remains?: string | null;
+  createdAt: string;
+  updatedAt?: string;
+}
+
 export interface GeneratedImageItem {
   id: string;
   prompt: string;

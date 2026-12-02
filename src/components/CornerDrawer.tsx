@@ -227,7 +227,7 @@ export function CornerDrawer({
                 }`}
               >
                 <Phone className="h-4 w-4 shrink-0" />
-                <span>Phone Numbers</span>
+                <span>Order (Numbers &amp; Boost)</span>
                 {numbersLocked && <Lock className="ml-auto h-3.5 w-3.5 shrink-0 opacity-80" />}
               </button>
 

@@ -126,7 +126,7 @@ export function AuthModal({
       const client = await ensureSupabaseClient();
       if (!client) {
         throw new Error(
-          'Authentication is not configured yet. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your environment variables.'
+          'Sign-in service is temporarily unavailable. Please try again in a moment.'
         );
       }
 
@@ -180,7 +180,7 @@ export function AuthModal({
       const client = await ensureSupabaseClient();
       if (!client) {
         throw new Error(
-          'Authentication is not configured yet. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in your environment variables.'
+          'Sign-in service is temporarily unavailable. Please try again in a moment.'
         );
       }
 

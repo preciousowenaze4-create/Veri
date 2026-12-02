@@ -803,6 +803,7 @@ export default function App() {
   );
   const [smmSubmitting, setSmmSubmitting] = useState<boolean>(false);
   const [smmCheckingOrderId, setSmmCheckingOrderId] = useState<number | null>(null);
+  const [smmRefillingOrderId, setSmmRefillingOrderId] = useState<number | null>(null);
 
   // Email state (custom domain from process.env.EMAIL_DOMAIN, strictly isolated per walletUserId)
   const [emailDomain, setEmailDomain] = useState<string>(CUSTOM_EMAIL_DOMAIN);
@@ -4177,17 +4178,23 @@ export default function App() {
   );
 
   const handleCheckSmmStatus = useCallback(
-    async (orderId: number) => {
+    async (orderId: number, silent = false) => {
       if (!authUser) {
-        openAuthModal('Sign in to check boost order status');
+        if (!silent) {
+          openAuthModal('Sign in to check boost order status');
+        }
         return;
       }
       if (isDeviceOffline()) {
-        showToast('Offline — reconnect to check status');
+        if (!silent) {
+          showToast('Offline — reconnect to check status');
+        }
         return;
       }
 
-      setSmmCheckingOrderId(orderId);
+      if (!silent) {
+        setSmmCheckingOrderId(orderId);
+      }
       try {
         const sbToken = await getAuthAccessToken();
         const headers: Record<string, string> = {
@@ -4216,7 +4223,9 @@ export default function App() {
           return;
         }
         if (!res.ok || !data.ok) {
-          showToast(data.error || 'Could not check boost status right now');
+          if (!silent) {
+            showToast(data.error || 'Could not check boost status right now');
+          }
           return;
         }
 
@@ -4235,17 +4244,95 @@ export default function App() {
               : item
           )
         );
-        showToast(`Order #${orderId}: ${nextStatus}`);
+        if (!silent) {
+          showToast(`Order #${orderId}: ${nextStatus}`);
+        }
+      } catch (err) {
+        if (!silent) {
+          showToast(
+            isOfflineNetworkError(err)
+              ? 'Offline — reconnect to check status'
+              : err instanceof Error
+                ? err.message
+                : 'Could not check boost status'
+          );
+        }
+      } finally {
+        if (!silent) {
+          setSmmCheckingOrderId(null);
+        }
+      }
+    },
+    [authUser, openAuthModal, getAuthAccessToken, handleModerationHttpFailure, showToast]
+  );
+
+  const handleRequestSmmRefill = useCallback(
+    async (orderId: number) => {
+      if (!authUser) {
+        openAuthModal('Sign in to request a boost refill');
+        return;
+      }
+      if (isDeviceOffline()) {
+        showToast('Offline — reconnect to request refill');
+        return;
+      }
+
+      setSmmRefillingOrderId(orderId);
+      try {
+        const sbToken = await getAuthAccessToken();
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+        };
+        if (sbToken) {
+          headers.Authorization = `Bearer ${sbToken}`;
+        }
+        const res = await fetch('/api/smm/refill', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ order: orderId }),
+        });
+        const data = await parseJsonResponse<{
+          ok?: boolean;
+          order?: number;
+          refillId?: number | null;
+          refillStatus?: string;
+          error?: string;
+          code?: string;
+          moderation?: UserModerationLockoutState;
+        }>(res);
+
+        if (handleModerationHttpFailure(res.status, data)) {
+          return;
+        }
+        if (!res.ok || !data.ok) {
+          showToast(data.error || 'Refill not ready yet for this order');
+          return;
+        }
+
+        const nextRefillStatus = data.refillStatus || 'Refill Requested';
+        setSmmOrders((prev) =>
+          prev.map((item) =>
+            item.order === orderId
+              ? {
+                  ...item,
+                  refillId: data.refillId ?? item.refillId ?? null,
+                  refillStatus: nextRefillStatus,
+                  updatedAt: new Date().toISOString(),
+                }
+              : item
+          )
+        );
+        showToast(`Order #${orderId}: ${nextRefillStatus}`);
       } catch (err) {
         showToast(
           isOfflineNetworkError(err)
-            ? 'Offline — reconnect to check status'
+            ? 'Offline — reconnect to request refill'
             : err instanceof Error
               ? err.message
-              : 'Could not check boost status'
+              : 'Could not request refill'
         );
       } finally {
-        setSmmCheckingOrderId(null);
+        setSmmRefillingOrderId(null);
       }
     },
     [authUser, openAuthModal, getAuthAccessToken, handleModerationHttpFailure, showToast]
@@ -4759,6 +4846,40 @@ export default function App() {
       void loadSmmServices();
     }
   }, [activeTab, isOnline, smmConfigured, smmServices.length, smmLoading, smmServicesError, loadSmmServices]);
+
+  useEffect(() => {
+    if (!authUser || !isOnline || isDeviceOffline()) return;
+    let active = true;
+    void (async () => {
+      try {
+        const sbToken = await getAuthAccessToken();
+        if (!sbToken || !active) return;
+        const res = await fetch('/api/smm/orders', {
+          headers: { Authorization: `Bearer ${sbToken}` },
+        });
+        if (!res.ok) return;
+        const data = await parseJsonResponse<{ ok?: boolean; orders?: SmmBoostOrder[] }>(res);
+        if (active && data.ok && Array.isArray(data.orders) && data.orders.length > 0) {
+          setSmmOrders((prev) => {
+            const byId = new Map<number, SmmBoostOrder>();
+            for (const item of prev) byId.set(item.order, item);
+            for (const srvItem of data.orders!) {
+              const existing = byId.get(srvItem.order);
+              byId.set(srvItem.order, existing ? { ...existing, ...srvItem } : srvItem);
+            }
+            return Array.from(byId.values()).sort(
+              (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
+            );
+          });
+        }
+      } catch {
+        // non-blocking
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [authUser?.id, isOnline, getAuthAccessToken]);
 
   const handleDeleteEmailAccount = useCallback(
     (address: string) => {
@@ -5768,9 +5889,11 @@ export default function App() {
             smmOrders={smmOrders}
             smmSubmitting={smmSubmitting}
             smmCheckingOrderId={smmCheckingOrderId}
+            smmRefillingOrderId={smmRefillingOrderId}
             onRefreshSmmServices={() => void loadSmmServices(true)}
             onPlaceSmmOrder={handlePlaceSmmOrder}
             onCheckSmmStatus={handleCheckSmmStatus}
+            onRequestSmmRefill={handleRequestSmmRefill}
           />
         )}
 

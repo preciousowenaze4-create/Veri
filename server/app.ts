@@ -908,10 +908,35 @@ function getBuildFollowsApiKey(): string {
   const raw = (
     process.env.BUILDFOLLOWS_API_KEY ||
     process.env.BUILDFOLLOWS_KEY ||
+    process.env.BUILD_FOLLOWS_API_KEY ||
+    process.env.SMM_API_KEY ||
+    process.env.BUILDFOLLOWS_TOKEN ||
     ''
   ).trim();
-  const cleaned = raw.replace(/^["']|["']$/g, '').trim();
-  if (!cleaned || cleaned === 'MY_BUILDFOLLOWS_API_KEY' || cleaned.startsWith('MY_')) {
+  if (!raw) return '';
+
+  let cleaned = raw
+    .replace(/^["'`]|["'`]$/g, '')
+    .replace(/^(?:BUILDFOLLOWS_API_KEY|BUILDFOLLOWS_KEY|BUILD_FOLLOWS_API_KEY|SMM_API_KEY|api_key|key)\s*=\s*/i, '')
+    .replace(/^Bearer\s+/i, '')
+    .replace(/^["'`]|["'`]$/g, '')
+    .trim();
+
+  if (/^https?:\/\//i.test(cleaned) && /[?&](?:api_)?key=/i.test(cleaned)) {
+    try {
+      const parsed = new URL(cleaned);
+      cleaned = (parsed.searchParams.get('key') || parsed.searchParams.get('api_key') || cleaned).trim();
+    } catch {
+      // keep cleaned
+    }
+  }
+
+  cleaned = cleaned.replace(/[\r\n\t\s]+/g, '').trim();
+  if (
+    !cleaned ||
+    cleaned === 'MY_BUILDFOLLOWS_API_KEY' ||
+    cleaned.startsWith('MY_')
+  ) {
     return '';
   }
   return cleaned;
@@ -8104,7 +8129,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       const resendApiKey = getResendApiKey();
       if (!resendApiKey) {
         res.status(503).json({
-          error: 'RESEND_API_KEY is not configured on the backend server.',
+          error: 'Email delivery service is temporarily unavailable. Please try again shortly.',
         });
         return;
       }
@@ -9274,7 +9299,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     const resendApiKey = getResendApiKey();
     if (!resendApiKey) {
       res.status(503).json({
-        error: 'RESEND_API_KEY is not configured on the backend server.',
+        error: 'Email sending is temporarily unavailable. Please try again shortly.',
       });
       return;
     }
@@ -9357,7 +9382,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
 
     const sb = getSupabaseServerClient();
     if (!sb) {
-      res.status(503).json({ error: 'Supabase is not configured on the backend server' });
+      res.status(503).json({ error: 'Account service is temporarily unavailable. Please try again shortly.' });
       return null;
     }
 
@@ -10808,7 +10833,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     const sb = getSupabaseServerClient();
     if (!sb) {
       res.status(503).json({
-        error: 'Supabase account verification is not configured on the server yet.',
+        error: 'Account verification is temporarily unavailable. Please try again shortly.',
       });
       return;
     }
@@ -10959,7 +10984,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       res.status(502).json({
         error:
           deliveryError ||
-          'Could not send the verification link email right now. Ensure RESEND_API_KEY or Supabase email SMTP is configured.',
+          'Could not send the verification link email right now. Please try again shortly.',
       });
       return;
     }
@@ -15075,13 +15100,45 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     | 'spotify'
     | 'threads'
     | 'discord'
+    | 'linkedin'
+    | 'snapchat'
+    | 'pinterest'
+    | 'twitch'
+    | 'soundcloud'
+    | 'whatsapp'
+    | 'reddit'
+    | 'kick'
+    | 'traffic'
     | 'other';
+
+  const SMM_PLATFORM_LABELS: Record<SmmPlatformKey, string> = {
+    tiktok: 'TikTok',
+    instagram: 'Instagram',
+    youtube: 'YouTube',
+    facebook: 'Facebook',
+    twitter: 'X / Twitter',
+    telegram: 'Telegram',
+    spotify: 'Spotify',
+    threads: 'Threads',
+    discord: 'Discord',
+    linkedin: 'LinkedIn',
+    snapchat: 'Snapchat',
+    pinterest: 'Pinterest',
+    twitch: 'Twitch',
+    soundcloud: 'SoundCloud',
+    whatsapp: 'WhatsApp',
+    reddit: 'Reddit',
+    kick: 'Kick',
+    traffic: 'Web Traffic',
+    other: 'More Platforms',
+  };
 
   interface NormalizedSmmService {
     service: number;
     name: string;
     category: string;
     platform: SmmPlatformKey;
+    platformLabel: string;
     type?: string;
     ratePer1000Raw: number;
     ratePer1000Ngn: number;
@@ -15091,6 +15148,11 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     refill?: boolean;
     cancel?: boolean;
     dripfeed?: boolean;
+    deliveryTimeLabel?: string | null;
+    deliveryMinutes?: number | null;
+    retentionDays?: number | null;
+    retentionLabel?: string | null;
+    speedLabel?: string | null;
     description?: string;
   }
 
@@ -15101,12 +15163,19 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     serviceName: string;
     category: string;
     platform: SmmPlatformKey;
+    platformLabel?: string;
     link: string;
     quantity: number;
     chargeNgn: number;
     status: string;
     startCount: string | null;
     remains: string | null;
+    deliveryTimeLabel?: string | null;
+    retentionDays?: number | null;
+    retentionLabel?: string | null;
+    refillEligible?: boolean;
+    refillId?: number | null;
+    refillStatus?: string | null;
     createdAt: string;
     updatedAt: string;
   }
@@ -15121,33 +15190,182 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     expiresAtMs: number;
   } | null = null;
 
-  function detectSmmPlatform(category: string, name: string): SmmPlatformKey {
+  function detectSmmPlatform(
+    category: string,
+    name: string
+  ): { platform: SmmPlatformKey; platformLabel: string } {
     const text = `${category} ${name}`.toLowerCase();
-    if (/\btik\s?tok\b/.test(text)) return 'tiktok';
-    if (/\binstagram\b|\big\b/.test(text)) return 'instagram';
-    if (/\byoutube\b|\byt\b/.test(text)) return 'youtube';
-    if (/\bfacebook\b|\bfb\b/.test(text)) return 'facebook';
-    if (/\btwitter\b|\bx\s+(followers|likes|views|retweets|comments)\b/.test(text)) return 'twitter';
-    if (/\btelegram\b|\btg\b/.test(text)) return 'telegram';
-    if (/\bspotify\b/.test(text)) return 'spotify';
-    if (/\bthreads\b/.test(text)) return 'threads';
-    if (/\bdiscord\b/.test(text)) return 'discord';
-    return 'other';
+    const rules: Array<[RegExp, SmmPlatformKey]> = [
+      [/\btik\s?tok\b/, 'tiktok'],
+      [/\binstagram\b|\binsta\b|\big\b/, 'instagram'],
+      [/\byoutube\b|\byt\b/, 'youtube'],
+      [/\bfacebook\b|\bfb\b/, 'facebook'],
+      [/\btwitter\b|\bx\s+(followers|likes|views|retweets|comments|reposts|impressions)\b|\bx\.com\b/, 'twitter'],
+      [/\btelegram\b|\btg\b/, 'telegram'],
+      [/\bspotify\b/, 'spotify'],
+      [/\bthreads\b/, 'threads'],
+      [/\bdiscord\b/, 'discord'],
+      [/\blinkedin\b/, 'linkedin'],
+      [/\bsnapchat\b|\bsnap\b/, 'snapchat'],
+      [/\bpinterest\b/, 'pinterest'],
+      [/\btwitch\b/, 'twitch'],
+      [/\bsoundcloud\b/, 'soundcloud'],
+      [/\bwhatsapp\b|\bwa\s+channel\b/, 'whatsapp'],
+      [/\breddit\b/, 'reddit'],
+      [/\bkick\b/, 'kick'],
+      [/\bwebsite\s*traffic\b|\bweb\s*traffic\b|\bseo\b|\bgoogle\s*traffic\b/, 'traffic'],
+    ];
+
+    for (const [pattern, key] of rules) {
+      if (pattern.test(text)) {
+        return { platform: key, platformLabel: SMM_PLATFORM_LABELS[key] };
+      }
+    }
+
+    // Attempt to extract clean platform/website word from category for extra websites
+    const firstToken = category
+      .replace(/[\[\]()🔥⚡💎⭐👑💫]+/g, ' ')
+      .trim()
+      .split(/[\s|/-]+/)[0]
+      ?.trim();
+    const customLabel =
+      firstToken && firstToken.length >= 3 && firstToken.length <= 18
+        ? firstToken.charAt(0).toUpperCase() + firstToken.slice(1)
+        : SMM_PLATFORM_LABELS.other;
+    return { platform: 'other', platformLabel: customLabel };
+  }
+
+  function parseSmmDeliveryAndRetention(
+    item: Record<string, unknown>,
+    name: string,
+    category: string,
+    desc: string
+  ): {
+    deliveryTimeLabel: string | null;
+    deliveryMinutes: number | null;
+    retentionDays: number | null;
+    retentionLabel: string | null;
+    speedLabel: string | null;
+  } {
+    const combined = `${name} ${category} ${desc}`;
+    const rawAvgTime = String(
+      item.average_time ?? item.avg_time ?? item.averageTime ?? item.start_time ?? ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    let deliveryTimeLabel: string | null = null;
+    let deliveryMinutes: number | null = null;
+
+    if (
+      rawAvgTime &&
+      !/^(n\/a|none|null|undefined|-|0)$/i.test(rawAvgTime)
+    ) {
+      deliveryTimeLabel = rawAvgTime;
+      const minMatch = rawAvgTime.match(/(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes|m)\b/i);
+      const hrMatch = rawAvgTime.match(/(\d+(?:\.\d+)?)\s*(?:hr|hrs|hour|hours|h)\b/i);
+      if (minMatch) {
+        deliveryMinutes = Math.max(1, Math.round(Number(minMatch[1])));
+      } else if (hrMatch) {
+        deliveryMinutes = Math.max(1, Math.round(Number(hrMatch[1]) * 60));
+      }
+    } else {
+      const startRangeMatch = combined.match(
+        /(?:start|eta|time|avg|average)?[:\s-]*(\d{1,3}\s*[-–~]\s*\d{1,3})\s*(min|mins|minutes|hr|hrs|hours)\b/i
+      );
+      const singleMinMatch = combined.match(
+        /(?:start|eta|in)?[:\s-]*(\d{1,3})\s*(min|mins|minutes)\b/i
+      );
+      const singleHrMatch = combined.match(
+        /(?:start|eta|in)?[:\s-]*(\d{1,2})\s*(hr|hrs|hour|hours)\b/i
+      );
+      if (startRangeMatch) {
+        const unit = startRangeMatch[2].toLowerCase().startsWith('h') ? 'hrs' : 'mins';
+        const nums = startRangeMatch[1].replace(/\s+/g, '');
+        deliveryTimeLabel = `~${nums} ${unit}`;
+        const upper = Number(nums.split(/[-–~]/)[1] || nums.split(/[-–~]/)[0]);
+        if (Number.isFinite(upper) && upper > 0) {
+          deliveryMinutes = unit === 'hrs' ? upper * 60 : upper;
+        }
+      } else if (singleMinMatch) {
+        const mins = Math.max(1, Number(singleMinMatch[1]));
+        deliveryMinutes = mins;
+        deliveryTimeLabel = `~${mins} min${mins === 1 ? '' : 's'}`;
+      } else if (singleHrMatch) {
+        const hrs = Math.max(1, Number(singleHrMatch[1]));
+        deliveryMinutes = hrs * 60;
+        deliveryTimeLabel = `~${hrs} hr${hrs === 1 ? '' : 's'}`;
+      } else if (/\binstant\b|\bsuper\s*fast\b|\bultra\s*fast\b/i.test(combined)) {
+        deliveryMinutes = 5;
+        deliveryTimeLabel = 'Instant (0–5 mins)';
+      } else if (/\bfast\b/i.test(combined)) {
+        deliveryMinutes = 15;
+        deliveryTimeLabel = 'Fast (~5–15 mins)';
+      }
+    }
+
+    // Parse speed (e.g. 10K/Day, 50K/D, 500/Hour)
+    const speedMatch = combined.match(
+      /(\d+(?:\.\d+)?\s*[kKmM]?\s*\/\s*(?:day|d|hr|hour|h|min|m))/i
+    );
+    const speedLabel = speedMatch ? speedMatch[1].replace(/\s+/g, '') : null;
+
+    // Parse real retention / refill guarantee days
+    let retentionDays: number | null = null;
+    let retentionLabel: string | null = null;
+
+    const explicitNoRefill = /\bno[\s-]*refill\b|\[\s*nr\s*\]|\bnr\b/i.test(combined);
+    const lifetimeMatch = /\blife\s*time\b|\bpermanent\b/i.test(combined);
+    const daysMatch =
+      combined.match(/(\d{1,4})\s*(?:days?|d)\s*(?:refill|guarantee|warranty|retention|non[\s-]*drop)?/i) ||
+      combined.match(/\b(?:r|refill[\s:-]*)\s*(\d{1,4})\b/i);
+
+    if (explicitNoRefill) {
+      retentionDays = 0;
+      retentionLabel = 'Standard (No Refill)';
+    } else if (lifetimeMatch) {
+      retentionDays = 999;
+      retentionLabel = 'Lifetime Guarantee';
+    } else if (daysMatch) {
+      const parsedDays = Number(daysMatch[1]);
+      if (Number.isFinite(parsedDays) && parsedDays > 0 && parsedDays <= 3650) {
+        retentionDays = parsedDays;
+        retentionLabel = `Lasts ${parsedDays} Day${parsedDays === 1 ? '' : 's'} (Refill)`;
+      }
+    }
+
+    if (!retentionLabel) {
+      if (item.refill) {
+        retentionLabel = 'Refill Guarantee Included';
+      } else if (/\bnon[\s-]*drop\b|\bno[\s-]*drop\b/i.test(combined)) {
+        retentionLabel = 'Non-Drop Quality';
+      } else {
+        retentionLabel = 'Standard Delivery';
+      }
+    }
+
+    return {
+      deliveryTimeLabel,
+      deliveryMinutes,
+      retentionDays,
+      retentionLabel,
+      speedLabel,
+    };
   }
 
   function sanitizeBuildFollowsError(rawMsg: string, apiKey: string): string {
-    let msg = String(rawMsg || 'Social boosting service request failed').trim();
+    let msg = String(rawMsg || 'Social boosting request could not be completed.').trim();
     if (apiKey) {
       msg = msg.split(apiKey).join('[redacted]');
     }
     msg = msg.replace(/key=[a-zA-Z0-9_-]+/gi, 'key=[redacted]');
-    if (/invalid\s*key|bad\s*key|unauthorized/i.test(msg)) {
-      return 'Social boosting provider key is invalid or needs updating on the server.';
+    if (/invalid\s*(?:api\s*)?key|bad\s*(?:api\s*)?key|unauthorized|incorrect\s*key/i.test(msg)) {
+      return 'Social boosting catalog is refreshing right now. Please tap Refresh or try again shortly.';
     }
     if (/not\s*enough\s*funds|insufficient\s*balance/i.test(msg)) {
-      return 'Social boosting provider balance is currently low. Please try again shortly.';
+      return 'Social boosting provider is temporarily busy right now. Please try again shortly.';
     }
-    return msg || 'Social boosting provider returned an error.';
+    return msg || 'Social boosting service returned an unexpected error.';
   }
 
   async function callBuildFollowsApi<T = unknown>(
@@ -15198,7 +15416,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     }
 
     if (parsed === null) {
-      throw new Error('Unexpected response from social boosting provider.');
+      throw new Error('Unexpected response from social boosting service.');
     }
 
     return parsed as T;
@@ -15243,9 +15461,10 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       getExchangeRates(),
     ]);
 
-    const providerCurrency = String(balanceInfo?.currency || 'USD')
-      .trim()
-      .toUpperCase() || 'USD';
+    const providerCurrency =
+      String(balanceInfo?.currency || 'USD')
+        .trim()
+        .toUpperCase() || 'USD';
 
     const list = Array.isArray(rawServices) ? rawServices : [];
     const normalized: NormalizedSmmService[] = [];
@@ -15269,12 +15488,23 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           ? Math.max(1, Math.round(rateRaw))
           : Math.max(1, Math.round(usdPer1000 * rates.NGN));
 
+      const descText =
+        typeof item.desc === 'string'
+          ? item.desc
+          : typeof item.description === 'string'
+            ? item.description
+            : '';
+
+      const { platform, platformLabel } = detectSmmPlatform(category, name);
+      const timing = parseSmmDeliveryAndRetention(item, name, category, descText);
+
       categorySet.add(category);
       normalized.push({
         service: serviceId,
         name,
         category,
-        platform: detectSmmPlatform(category, name),
+        platform,
+        platformLabel,
         type: typeof item.type === 'string' ? item.type : undefined,
         ratePer1000Raw: rateRaw,
         ratePer1000Ngn,
@@ -15284,12 +15514,12 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         refill: Boolean(item.refill),
         cancel: Boolean(item.cancel),
         dripfeed: Boolean(item.dripfeed),
-        description:
-          typeof item.desc === 'string'
-            ? item.desc
-            : typeof item.description === 'string'
-              ? item.description
-              : undefined,
+        deliveryTimeLabel: timing.deliveryTimeLabel,
+        deliveryMinutes: timing.deliveryMinutes,
+        retentionDays: timing.retentionDays,
+        retentionLabel: timing.retentionLabel,
+        speedLabel: timing.speedLabel,
+        description: descText || undefined,
       });
     }
 
@@ -15326,7 +15556,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           providerCurrency: catalog.providerCurrency,
           exchangeRateNgn: catalog.exchangeRateNgn,
           updatedAt: null,
-          error: 'Social media boosting is not configured on the server yet.',
+          error: 'Social boosting catalog is currently refreshing. Please check back shortly.',
         });
         return;
       }
@@ -15336,9 +15566,27 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         configured: Boolean(getBuildFollowsApiKey()),
         services: smmServicesCache?.services || [],
         categories: smmServicesCache?.categories || [],
-        error: err instanceof Error ? err.message : 'Unable to load boosting services right now.',
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to load social boost services right now.',
       });
     }
+  });
+
+  app.get('/api/smm/orders', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const verifiedUser = await getVerifiedSupabaseBearerUser(req);
+    if (!verifiedUser || !verifiedUser.id) {
+      res.status(401).json({ error: 'Sign in required to load your boost orders.' });
+      return;
+    }
+
+    const userOrders = Array.from(smmOrdersMap.values())
+      .filter((ord) => ord.userId === verifiedUser.id)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+    res.json({ ok: true, orders: userOrders });
   });
 
   app.post('/api/smm/order', async (req, res) => {
@@ -15354,7 +15602,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
     const apiKey = getBuildFollowsApiKey();
     if (!apiKey) {
-      res.status(503).json({ error: 'Social media boosting is not configured on the server yet.' });
+      res.status(503).json({ error: 'Social boosting is temporarily unavailable. Please try again shortly.' });
       return;
     }
 
@@ -15459,12 +15707,19 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           serviceName: svc.name,
           category: svc.category,
           platform: svc.platform,
+          platformLabel: svc.platformLabel,
           link: rawLink,
           quantity,
           chargeNgn,
           status: 'Pending',
           startCount: null,
-          remains: null,
+          remains: String(quantity),
+          deliveryTimeLabel: svc.deliveryTimeLabel || null,
+          retentionDays: svc.retentionDays ?? null,
+          retentionLabel: svc.retentionLabel || null,
+          refillEligible: Boolean(svc.refill),
+          refillId: null,
+          refillStatus: null,
           createdAt: nowIso,
           updatedAt: nowIso,
         };
@@ -15511,7 +15766,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
     const apiKey = getBuildFollowsApiKey();
     if (!apiKey) {
-      res.status(503).json({ error: 'Social boosting service is unavailable right now.' });
+      res.status(503).json({ error: 'Social boosting service is temporarily unavailable.' });
       return;
     }
 
@@ -15571,6 +15826,71 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     } catch (err) {
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to fetch order status right now.',
+      });
+    }
+  });
+
+  app.post('/api/smm/refill', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const caller = await assertCallerNotModerated(req, res);
+    if (!caller) return;
+
+    const verifiedUser = await getVerifiedSupabaseBearerUser(req);
+    if (!verifiedUser || !verifiedUser.id) {
+      res.status(401).json({ error: 'Sign in required to request a refill.' });
+      return;
+    }
+
+    const apiKey = getBuildFollowsApiKey();
+    if (!apiKey) {
+      res.status(503).json({ error: 'Social boosting service is temporarily unavailable.' });
+      return;
+    }
+
+    const orderId = Math.floor(Number(req.body?.order));
+    if (!Number.isFinite(orderId) || orderId <= 0) {
+      res.status(400).json({ error: 'Invalid boost order ID.' });
+      return;
+    }
+
+    const stored = smmOrdersMap.get(orderId);
+    if (stored && stored.userId !== verifiedUser.id && verifiedUser.email !== OWNER_ADMIN_EMAIL) {
+      res.status(403).json({ error: 'You do not have permission to refill this order.' });
+      return;
+    }
+
+    try {
+      const refillRes = await callBuildFollowsApi<{
+        refill?: number | string;
+        status?: string;
+        error?: string;
+      }>(
+        {
+          action: 'refill',
+          order: String(orderId),
+        },
+        apiKey
+      );
+
+      const refillId = Number(refillRes?.refill);
+      const refillStatus =
+        String(refillRes?.status || (refillId > 0 ? 'Refill Requested' : 'Submitted')).trim();
+
+      if (stored) {
+        stored.refillId = Number.isFinite(refillId) && refillId > 0 ? refillId : null;
+        stored.refillStatus = refillStatus;
+        stored.updatedAt = new Date().toISOString();
+      }
+
+      res.json({
+        ok: true,
+        order: orderId,
+        refillId: Number.isFinite(refillId) && refillId > 0 ? refillId : null,
+        refillStatus,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Refill is not eligible for this order yet.',
       });
     }
   });

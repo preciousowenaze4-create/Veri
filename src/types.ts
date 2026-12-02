@@ -193,6 +193,15 @@ export type SmmPlatformId =
   | 'spotify'
   | 'threads'
   | 'discord'
+  | 'linkedin'
+  | 'snapchat'
+  | 'pinterest'
+  | 'twitch'
+  | 'soundcloud'
+  | 'whatsapp'
+  | 'reddit'
+  | 'kick'
+  | 'traffic'
   | 'other';
 
 export interface SmmServiceOption {
@@ -200,6 +209,7 @@ export interface SmmServiceOption {
   name: string;
   category: string;
   platform: Exclude<SmmPlatformId, 'all'>;
+  platformLabel?: string;
   type?: string;
   ratePer1000Raw: number;
   ratePer1000Ngn: number;
@@ -209,6 +219,11 @@ export interface SmmServiceOption {
   refill?: boolean;
   cancel?: boolean;
   dripfeed?: boolean;
+  deliveryTimeLabel?: string | null;
+  deliveryMinutes?: number | null;
+  retentionDays?: number | null;
+  retentionLabel?: string | null;
+  speedLabel?: string | null;
   description?: string;
 }
 
@@ -218,12 +233,19 @@ export interface SmmBoostOrder {
   serviceName: string;
   category: string;
   platform: Exclude<SmmPlatformId, 'all'>;
+  platformLabel?: string;
   link: string;
   quantity: number;
   chargeNgn: number;
   status: string;
   startCount?: string | null;
   remains?: string | null;
+  deliveryTimeLabel?: string | null;
+  retentionDays?: number | null;
+  retentionLabel?: string | null;
+  refillEligible?: boolean;
+  refillId?: number | null;
+  refillStatus?: string | null;
   createdAt: string;
   updatedAt?: string;
 }

@@ -96,13 +96,15 @@ interface SmsTabProps {
   smmOrders: SmmBoostOrder[];
   smmSubmitting: boolean;
   smmCheckingOrderId: number | null;
+  smmRefillingOrderId?: number | null;
   onRefreshSmmServices: () => void;
   onPlaceSmmOrder: (payload: {
     service: number;
     link: string;
     quantity: number;
   }) => Promise<{ ok: boolean; error?: string; order?: SmmBoostOrder }>;
-  onCheckSmmStatus: (orderId: number) => Promise<void>;
+  onCheckSmmStatus: (orderId: number, silent?: boolean) => Promise<void>;
+  onRequestSmmRefill?: (orderId: number) => Promise<void>;
 }
 
 const QUANTITY_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -262,11 +264,26 @@ export function SmsTab({
   smmOrders,
   smmSubmitting,
   smmCheckingOrderId,
+  smmRefillingOrderId = null,
   onRefreshSmmServices,
   onPlaceSmmOrder,
   onCheckSmmStatus,
+  onRequestSmmRefill,
 }: SmsTabProps) {
-  const [orderSection, setOrderSection] = useState<'phone' | 'boost'>('phone');
+  const [orderSection, setOrderSection] = useState<'phone' | 'boost'>(() => {
+    try {
+      return localStorage.getItem('veribox_order_section_v1') === 'boost' ? 'boost' : 'phone';
+    } catch {
+      return 'phone';
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('veribox_order_section_v1', orderSection);
+    } catch {
+      // ignore
+    }
+  }, [orderSection]);
   const [appDropdownOpen, setAppDropdownOpen] = useState(false);
   const [appSearch, setAppSearch] = useState('');
   const [countryDropdownOpen, setCountryDropdownOpen] = useState(false);
@@ -434,31 +451,50 @@ export function SmsTab({
     window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1600);
   };
 
+  const availableWalletDisplay = Math.max(
+    0,
+    (typeof walletBalance === 'number' ? walletBalance : 0) - reservedBalance
+  );
+
   return (
-    <div className="mx-auto max-w-2xl space-y-4">
-      {/* Order Section Header + Phone Number vs Social Media Boost Switcher */}
+    <div className="mx-auto max-w-2xl space-y-3.5">
+      {/* Unified Order Workshop Header */}
       <section className="rounded-3xl border border-[#D4AF37]/30 bg-white p-4 shadow-lg sm:p-5 dark:bg-[#14120D]">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
             <h1 className="flex items-center gap-2 font-display text-xl font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
-              <ShoppingBag className="h-5 w-5 text-[#D4AF37]" />
+              <ShoppingBag className="h-5 w-5 shrink-0 text-[#D4AF37]" />
               <span>Order</span>
             </h1>
             <p className="mt-1 text-xs leading-relaxed text-[#6E6552] dark:text-[#A89F8C]">
-              Buy a dedicated phone number for SMS verification or boost your social media account
-              (TikTok, Instagram, YouTube followers, likes &amp; more) right here.
+              Buy a dedicated verification phone number or boost your social media account across
+              all platforms.
             </p>
           </div>
+
+          {typeof walletBalance === 'number' && (
+            <button
+              type="button"
+              onClick={onOpenDeposit}
+              disabled={!onOpenDeposit}
+              className="flex shrink-0 items-center gap-1.5 rounded-xl border border-[#D4AF37]/35 bg-[#FAF7F0] px-3 py-1.5 text-xs font-extrabold text-[#1A160D] hover:border-[#D4AF37] disabled:cursor-default cursor-pointer dark:bg-[#0B0A07] dark:text-[#F5D77A]"
+            >
+              <Wallet className="h-3.5 w-3.5 text-[#D4AF37]" />
+              <span className="font-mono tabular-nums">
+                ₦{availableWalletDisplay.toLocaleString()}
+              </span>
+            </button>
+          )}
         </div>
 
-        <div className="mt-3.5 grid grid-cols-2 gap-1.5 rounded-2xl border border-[#D4AF37]/25 bg-[#FAF7F0] p-1.5 dark:bg-[#0B0A07]">
+        <div className="mt-3.5 grid grid-cols-2 gap-1.5 rounded-xl bg-[#FAF7F0] p-1 dark:bg-[#0B0A07]">
           <button
             type="button"
             onClick={() => setOrderSection('phone')}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
+            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
               orderSection === 'phone'
                 ? 'bg-[#D4AF37] text-[#0A0906]'
-                : 'text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8]'
+                : 'text-[#6E6552] hover:text-[#1A160D] dark:text-[#D5CCB8] dark:hover:text-[#FAF6EC]'
             }`}
           >
             <Smartphone className="h-3.5 w-3.5 shrink-0" />
@@ -468,10 +504,10 @@ export function SmsTab({
           <button
             type="button"
             onClick={() => setOrderSection('boost')}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
+            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
               orderSection === 'boost'
                 ? 'bg-[#D4AF37] text-[#0A0906]'
-                : 'text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8]'
+                : 'text-[#6E6552] hover:text-[#1A160D] dark:text-[#D5CCB8] dark:hover:text-[#FAF6EC]'
             }`}
           >
             <TrendingUp className="h-3.5 w-3.5 shrink-0" />
@@ -492,58 +528,58 @@ export function SmsTab({
           reservedBalance={reservedBalance}
           submittingOrder={smmSubmitting}
           checkingOrderId={smmCheckingOrderId}
+          refillingOrderId={smmRefillingOrderId}
           onRefreshServices={onRefreshSmmServices}
           onOpenDeposit={onOpenDeposit}
           onPlaceOrder={onPlaceSmmOrder}
           onCheckStatus={onCheckSmmStatus}
+          onRequestRefill={onRequestSmmRefill}
           onCopyText={(val, label) => onCopyText(val, label)}
         />
       ) : (
         <>
-          {/* Top Mode Switcher: Get Number | History */}
-          <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-[#D4AF37]/25 bg-white p-1.5 dark:bg-[#14120D]">
-            <button
-              type="button"
-              onClick={() =>
-                onChangeViewMode(
-                  viewMode === 'history'
-                    ? activeOrders.length > 0
-                      ? 'receiver'
-                      : 'setup'
-                    : viewMode
-                )
-              }
-              className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap ${
-                viewMode !== 'history'
-                  ? 'bg-[#D4AF37] text-[#0A0906]'
-                  : 'text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8]'
-              }`}
-            >
-              <Smartphone className="h-3.5 w-3.5 shrink-0" />
-              <span>Get Number</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onChangeViewMode('history')}
-              className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap ${
-                viewMode === 'history'
-                  ? 'bg-[#D4AF37] text-[#0A0906]'
-                  : 'text-[#6E6552] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8]'
-              }`}
-            >
-              <History className="h-3.5 w-3.5 shrink-0" />
-              <span>History ({numberHistory.length})</span>
-            </button>
-          </div>
-
-          {/* VIEW 1: PROGRESSIVE SETUP (1. Select App -> 2. Select Country sorted by Lowest Price -> 3. Quantity & Continue) */}
+          {/* VIEW 1: PHONE NUMBER WORKSHOP (Unified Toolbar + Lowest Prices + 3-Step Flow) */}
           {viewMode === 'setup' && (
-            <section className="rounded-3xl border border-[#D4AF37]/30 bg-white p-5 shadow-lg sm:p-6 dark:bg-[#14120D]">
-              <div className="flex items-center justify-between gap-3">
+            <section className="rounded-3xl border border-[#D4AF37]/30 bg-white p-4 shadow-lg sm:p-6 dark:bg-[#14120D]">
+              {/* Integrated Phone Number Mode Bar */}
+              <div className="flex items-center gap-1.5 border-b border-[#D4AF37]/15 pb-3.5">
+                <div className="grid flex-1 grid-cols-2 gap-1 rounded-xl bg-[#FAF7F0] p-1 dark:bg-[#0B0A07]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChangeViewMode(activeOrders.length > 0 ? 'receiver' : 'setup')
+                    }
+                    className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#D4AF37] px-2.5 py-1.5 text-xs font-extrabold text-[#0A0906] whitespace-nowrap cursor-pointer"
+                  >
+                    <Smartphone className="h-3.5 w-3.5 shrink-0" />
+                    <span>Buy Number</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onChangeViewMode('history')}
+                    className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-extrabold text-[#6E6552] hover:text-[#1A160D] whitespace-nowrap cursor-pointer dark:text-[#D5CCB8] dark:hover:text-[#FAF6EC]"
+                  >
+                    <History className="h-3.5 w-3.5 shrink-0" />
+                    <span>History ({numberHistory.length})</span>
+                  </button>
+                </div>
+
+                {activeOrders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeViewMode('receiver')}
+                    className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border border-[#D4AF37]/40 bg-[#FAF7F0] px-3 py-1.5 text-xs font-extrabold text-[#8A6208] hover:bg-[#D4AF37]/15 cursor-pointer dark:bg-[#0B0A07] dark:text-[#F5D77A]"
+                  >
+                    <span>Active ({activeOrders.length})</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="mt-4 flex items-center justify-between gap-3">
                 <div>
-                  <h2 className="flex items-center gap-2 font-display text-lg font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
-                    <span>Buy a Verification Phone Number</span>
+                  <h2 className="flex items-center gap-2 font-display text-base font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+                    <span>Verification Phone Numbers</span>
                     {numbersLocked && (
                       <Lock
                         aria-label="Locked"
@@ -551,25 +587,15 @@ export function SmsTab({
                       />
                     )}
                   </h2>
-              <p className="mt-0.5 text-xs text-[#6E6552] dark:text-[#A89F8C]">
-                {selectedService
-                  ? selectedCountry
-                    ? 'Compare both server options below, pick your quantity, and buy'
-                    : `Select a country (A–Z) to compare live lowest rates for ${selectedService.name}`
-                  : 'Choose the app you want to verify'}
-              </p>
-            </div>
-
-            {activeOrders.length > 0 && (
-              <button
-                type="button"
-                onClick={() => onChangeViewMode('receiver')}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#D4AF37]/35 px-3 py-1.5 text-xs font-bold text-[#8A6208] hover:bg-[#D4AF37]/10 shrink-0 dark:text-[#F5D77A]"
-              >
-                <span>Active ({activeOrders.length})</span>
-              </button>
-            )}
-          </div>
+                  <p className="mt-0.5 text-xs text-[#6E6552] dark:text-[#A89F8C]">
+                    {selectedService
+                      ? selectedCountry
+                        ? 'Compare both providers below, pick quantity, and buy'
+                        : `Select a country (A–Z) to compare live rates for ${selectedService.name}`
+                      : 'Pick a lowest-price deal below or choose any app to verify'}
+                  </p>
+                </div>
+              </div>
 
           {!isOnline && (
             <div className="mt-4 flex items-center gap-2 rounded-xl border border-[#D4AF37]/30 bg-[#FAF7F0] p-3.5 text-xs font-medium text-[#6E6552] dark:bg-[#0B0A07] dark:text-[#D5CCB8]">
@@ -587,31 +613,31 @@ export function SmsTab({
             </div>
           )}
 
-          {/* Live Lowest Prices Across Popular Apps */}
+          {/* Live Lowest Prices Across Popular Apps (Full readable rows, no truncated badges) */}
           {!selectedService && (lowestDeals.length > 0 || lowestDealsLoading) && (
-            <div className="mt-4 rounded-2xl border border-[#D4AF37]/25 bg-[#FAF7F0] p-3.5 dark:bg-[#0B0A07]">
+            <div className="mt-4 border-t border-[#D4AF37]/15 pt-4">
               <div className="mb-2.5 flex items-center justify-between gap-2">
                 <p className="text-xs font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
-                  Lowest Live Prices Right Now
+                  Lowest Live Prices
                 </p>
                 <button
                   type="button"
                   onClick={onRefreshLowestDeals}
                   disabled={lowestDealsLoading}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/30 px-2 py-1 text-[11px] font-bold text-[#8A6208] hover:bg-[#D4AF37]/10 disabled:opacity-60 dark:text-[#F5D77A]"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[#D4AF37]/30 bg-[#FAF7F0] px-2.5 py-1 text-[11px] font-bold text-[#8A6208] hover:bg-[#D4AF37]/10 disabled:opacity-60 cursor-pointer dark:bg-[#0B0A07] dark:text-[#F5D77A]"
                 >
                   <RefreshCw className={`h-3 w-3 ${lowestDealsLoading ? 'animate-spin' : ''}`} />
-                  <span>Track Lowest</span>
+                  <span>Refresh</span>
                 </button>
               </div>
               {lowestDealsLoading && lowestDeals.length === 0 ? (
                 <div className="flex items-center gap-2 py-3 text-xs text-[#8A7F6A]">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-[#D4AF37]" />
-                  <span>Scanning lowest country prices...</span>
+                  <span>Loading lowest country prices...</span>
                 </div>
               ) : (
                 <>
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {lowestDeals.slice(0, showAllDeals ? 8 : 4).map((deal) => (
                       <button
                         key={`${deal.serviceId}-${deal.slug}`}
@@ -623,27 +649,22 @@ export function SmsTab({
                           }
                           onSelectLowestDeal(deal);
                         }}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-[#D4AF37]/25 bg-white px-2.5 py-2 text-left transition-colors hover:border-[#D4AF37] dark:bg-[#14120D]"
+                        className="flex items-center justify-between gap-2.5 rounded-xl border border-[#D4AF37]/25 bg-[#FAF7F0] px-3 py-2.5 text-left transition-colors hover:border-[#D4AF37] cursor-pointer dark:bg-[#0B0A07]"
                       >
-                        <div className="flex min-w-0 items-center gap-2">
+                        <div className="flex min-w-0 items-center gap-2.5">
                           <AppLogo id={deal.serviceId} name={deal.serviceName} size="sm" />
                           <div className="min-w-0">
-                            <p className="truncate text-[11px] font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
+                            <p className="truncate text-xs font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
                               {deal.serviceName}
                             </p>
-                            <p className="truncate text-[10px] text-[#6E6552] dark:text-[#A89F8C]">
+                            <p className="truncate text-[11px] text-[#6E6552] dark:text-[#A89F8C]">
                               {deal.country} · {deal.providerName || getProviderLabel(deal.provider)}
                             </p>
                           </div>
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <span className="font-mono text-xs font-extrabold text-emerald-700 tabular-nums dark:text-emerald-300">
-                            {formatPrice(deal.minPrice, deal.currency)}
-                          </span>
-                          {numbersLocked && (
-                            <Lock className="h-3 w-3 shrink-0 text-[#D4AF37]" />
-                          )}
-                        </div>
+                        <span className="shrink-0 font-mono text-xs font-extrabold tabular-nums text-emerald-700 dark:text-emerald-300">
+                          {formatPrice(deal.minPrice, deal.currency)}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -651,7 +672,7 @@ export function SmsTab({
                     <button
                       type="button"
                       onClick={() => setShowAllDeals((prev) => !prev)}
-                      className="mt-2.5 inline-flex w-full items-center justify-center rounded-xl border border-[#D4AF37]/25 py-1.5 text-[11px] font-bold text-[#8A6208] hover:bg-[#D4AF37]/10 dark:text-[#F5D77A]"
+                      className="mt-2.5 inline-flex w-full items-center justify-center rounded-xl border border-[#D4AF37]/25 py-1.5 text-[11px] font-bold text-[#8A6208] hover:bg-[#D4AF37]/10 cursor-pointer dark:text-[#F5D77A]"
                     >
                       {showAllDeals
                         ? 'Show less'

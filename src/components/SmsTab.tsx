@@ -19,7 +19,6 @@ import {
   Smartphone,
   Sparkles,
   Trash2,
-  TrendingUp,
   Volume2,
   VolumeX,
   Wallet,
@@ -33,13 +32,10 @@ import type {
   NumberProviderQuote,
   NumberServiceOption,
   PrivateNumberOrder,
-  SmmBoostOrder,
-  SmmServiceOption,
 } from '../types';
 import { formatRelativeTime } from '../utils/clipboard';
 import { AppLogo } from './AppLogo';
 import { CountryFlag } from './CountryFlag';
-import { SocialBoostPanel } from './SocialBoostPanel';
 
 interface SmsTabProps {
   fiveSimConfigured: boolean;
@@ -89,22 +85,6 @@ interface SmsTabProps {
     label: string,
     otpMeta?: { source: string; channel: 'SMS' | 'Email' }
   ) => void;
-  smmConfigured: boolean;
-  smmLoading: boolean;
-  smmServicesError: string | null;
-  smmServices: SmmServiceOption[];
-  smmOrders: SmmBoostOrder[];
-  smmSubmitting: boolean;
-  smmCheckingOrderId: number | null;
-  smmRefillingOrderId?: number | null;
-  onRefreshSmmServices: () => void;
-  onPlaceSmmOrder: (payload: {
-    service: number;
-    link: string;
-    quantity: number;
-  }) => Promise<{ ok: boolean; error?: string; order?: SmmBoostOrder }>;
-  onCheckSmmStatus: (orderId: number, silent?: boolean) => Promise<void>;
-  onRequestSmmRefill?: (orderId: number) => Promise<void>;
 }
 
 const QUANTITY_OPTIONS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -257,33 +237,7 @@ export function SmsTab({
   onReuseFromHistory,
   onDeleteFromHistory,
   onCopyText,
-  smmConfigured,
-  smmLoading,
-  smmServicesError,
-  smmServices,
-  smmOrders,
-  smmSubmitting,
-  smmCheckingOrderId,
-  smmRefillingOrderId = null,
-  onRefreshSmmServices,
-  onPlaceSmmOrder,
-  onCheckSmmStatus,
-  onRequestSmmRefill,
 }: SmsTabProps) {
-  const [orderSection, setOrderSection] = useState<'phone' | 'boost'>(() => {
-    try {
-      return localStorage.getItem('veribox_order_section_v1') === 'boost' ? 'boost' : 'phone';
-    } catch {
-      return 'phone';
-    }
-  });
-  useEffect(() => {
-    try {
-      localStorage.setItem('veribox_order_section_v1', orderSection);
-    } catch {
-      // ignore
-    }
-  }, [orderSection]);
   const [appDropdownOpen, setAppDropdownOpen] = useState(false);
   const [appSearch, setAppSearch] = useState('');
   const [countryDropdownOpen, setCountryDropdownOpen] = useState(false);
@@ -458,7 +412,7 @@ export function SmsTab({
 
   return (
     <div className="mx-auto max-w-2xl space-y-3.5">
-      {/* Unified Order Workshop Header */}
+      {/* Order Header (Dedicated Phone Numbers) */}
       <section className="rounded-3xl border border-[#D4AF37]/30 bg-white p-4 shadow-lg sm:p-5 dark:bg-[#14120D]">
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
@@ -467,8 +421,7 @@ export function SmsTab({
               <span>Order</span>
             </h1>
             <p className="mt-1 text-xs leading-relaxed text-[#6E6552] dark:text-[#A89F8C]">
-              Buy a dedicated verification phone number or boost your social media account across
-              all platforms.
+              Buy a dedicated verification phone number and receive SMS codes instantly.
             </p>
           </div>
 
@@ -486,60 +439,10 @@ export function SmsTab({
             </button>
           )}
         </div>
-
-        <div className="mt-3.5 grid grid-cols-2 gap-1.5 rounded-xl bg-[#FAF7F0] p-1 dark:bg-[#0B0A07]">
-          <button
-            type="button"
-            onClick={() => setOrderSection('phone')}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
-              orderSection === 'phone'
-                ? 'bg-[#D4AF37] text-[#0A0906]'
-                : 'text-[#6E6552] hover:text-[#1A160D] dark:text-[#D5CCB8] dark:hover:text-[#FAF6EC]'
-            }`}
-          >
-            <Smartphone className="h-3.5 w-3.5 shrink-0" />
-            <span>Phone Number</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setOrderSection('boost')}
-            className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-extrabold transition-colors whitespace-nowrap cursor-pointer ${
-              orderSection === 'boost'
-                ? 'bg-[#D4AF37] text-[#0A0906]'
-                : 'text-[#6E6552] hover:text-[#1A160D] dark:text-[#D5CCB8] dark:hover:text-[#FAF6EC]'
-            }`}
-          >
-            <TrendingUp className="h-3.5 w-3.5 shrink-0" />
-            <span>Social Boost</span>
-          </button>
-        </div>
       </section>
 
-      {orderSection === 'boost' ? (
-        <SocialBoostPanel
-          isOnline={isOnline}
-          configured={smmConfigured}
-          loadingServices={smmLoading}
-          servicesError={smmServicesError}
-          services={smmServices}
-          orders={smmOrders}
-          walletBalance={typeof walletBalance === 'number' ? walletBalance : 0}
-          reservedBalance={reservedBalance}
-          submittingOrder={smmSubmitting}
-          checkingOrderId={smmCheckingOrderId}
-          refillingOrderId={smmRefillingOrderId}
-          onRefreshServices={onRefreshSmmServices}
-          onOpenDeposit={onOpenDeposit}
-          onPlaceOrder={onPlaceSmmOrder}
-          onCheckStatus={onCheckSmmStatus}
-          onRequestRefill={onRequestSmmRefill}
-          onCopyText={(val, label) => onCopyText(val, label)}
-        />
-      ) : (
-        <>
-          {/* VIEW 1: PHONE NUMBER WORKSHOP (Unified Toolbar + Lowest Prices + 3-Step Flow) */}
-          {viewMode === 'setup' && (
+      {/* VIEW 1: PHONE NUMBER WORKSHOP (Unified Toolbar + Lowest Prices + 3-Step Flow) */}
+      {viewMode === 'setup' && (
             <section className="rounded-3xl border border-[#D4AF37]/30 bg-white p-4 shadow-lg sm:p-6 dark:bg-[#14120D]">
               {/* Integrated Phone Number Mode Bar */}
               <div className="flex items-center gap-1.5 border-b border-[#D4AF37]/15 pb-3.5">
@@ -1790,8 +1693,6 @@ export function SmsTab({
             )}
           </div>
         </section>
-      )}
-        </>
       )}
     </div>
   );

@@ -64,8 +64,6 @@ import type {
   PhoneNumberEntry,
   PlatformFilter,
   PrivateNumberOrder,
-  SmmBoostOrder,
-  SmmServiceOption,
   StrictBanEntry,
   TabId,
   TempEmailAccount,
@@ -120,8 +118,6 @@ const STORAGE_KEYS = {
   verifiedBadgeCache: 'veribox_verified_badge_cache_v1',
   numbersServicesCache: 'veribox_numbers_services_v1',
   numbersLowestDealsCache: 'veribox_numbers_lowest_deals_v1',
-  smmServicesCache: 'veribox_smm_services_v1',
-  smmOrders: 'veribox_smm_orders_v1',
 };
 
 const FREE_WEEKLY_EMAIL_LIMIT = 5;
@@ -790,21 +786,6 @@ export default function App() {
   const [acquireError, setAcquireError] = useState<string | null>(null);
   const [streamConnected, setStreamConnected] = useState<boolean>(false);
 
-  // Social Media Boosting (BuildFollows SMM API v2) state
-  const [smmConfigured, setSmmConfigured] = useState<boolean>(true);
-  const [smmServices, setSmmServices] = useState<SmmServiceOption[]>(() =>
-    readStorage<SmmServiceOption[]>(STORAGE_KEYS.smmServicesCache, [])
-  );
-  const [smmLoading, setSmmLoading] = useState<boolean>(false);
-  const [smmServicesError, setSmmServicesError] = useState<string | null>(null);
-  const [smmScopeId, setSmmScopeId] = useState<string>(walletUserId);
-  const [smmOrders, setSmmOrders] = useState<SmmBoostOrder[]>(() =>
-    readStorage<SmmBoostOrder[]>(scopedEmailStorageKey(STORAGE_KEYS.smmOrders, walletUserId), [])
-  );
-  const [smmSubmitting, setSmmSubmitting] = useState<boolean>(false);
-  const [smmCheckingOrderId, setSmmCheckingOrderId] = useState<number | null>(null);
-  const [smmRefillingOrderId, setSmmRefillingOrderId] = useState<number | null>(null);
-
   // Email state (custom domain from process.env.EMAIL_DOMAIN, strictly isolated per walletUserId)
   const [emailDomain, setEmailDomain] = useState<string>(CUSTOM_EMAIL_DOMAIN);
   const [emailScopeId, setEmailScopeId] = useState<string>(walletUserId);
@@ -947,25 +928,6 @@ export default function App() {
   useEffect(() => {
     setWeeklyGenerateUsed(readWeeklyGenerateCount(walletUserId));
   }, [walletUserId]);
-
-  useEffect(() => {
-    if (walletUserId === smmScopeId) return;
-    setSmmOrders(
-      readStorage<SmmBoostOrder[]>(
-        scopedEmailStorageKey(STORAGE_KEYS.smmOrders, walletUserId),
-        []
-      )
-    );
-    setSmmScopeId(walletUserId);
-  }, [walletUserId, smmScopeId]);
-
-  useEffect(() => {
-    if (smmScopeId !== walletUserId) return;
-    localStorage.setItem(
-      scopedEmailStorageKey(STORAGE_KEYS.smmOrders, smmScopeId),
-      JSON.stringify(smmOrders)
-    );
-  }, [smmOrders, smmScopeId, walletUserId]);
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -4058,286 +4020,6 @@ export default function App() {
     [showToast]
   );
 
-  const loadSmmServices = useCallback(async (forceRefresh = false) => {
-    if (isDeviceOffline()) {
-      setSmmLoading(false);
-      return;
-    }
-    setSmmLoading(true);
-    setSmmServicesError(null);
-    try {
-      const res = await fetch(`/api/smm/services${forceRefresh ? '?refresh=1' : ''}`);
-      const data = await parseJsonResponse<{
-        configured?: boolean;
-        services?: SmmServiceOption[];
-        error?: string;
-      }>(res);
-      if (typeof data.configured === 'boolean') {
-        setSmmConfigured(data.configured);
-      }
-      if (Array.isArray(data.services) && data.services.length > 0) {
-        setSmmServices(data.services);
-        try {
-          localStorage.setItem(STORAGE_KEYS.smmServicesCache, JSON.stringify(data.services));
-        } catch {
-          // Non-blocking
-        }
-      } else if (data.error) {
-        setSmmServicesError(data.error);
-      }
-    } catch (err) {
-      if (!isOfflineNetworkError(err)) {
-        setSmmServicesError(
-          err instanceof Error ? err.message : 'Unable to load social boost services right now.'
-        );
-      }
-    } finally {
-      setSmmLoading(false);
-    }
-  }, []);
-
-  const handlePlaceSmmOrder = useCallback(
-    async (payload: {
-      service: number;
-      link: string;
-      quantity: number;
-    }): Promise<{ ok: boolean; error?: string; order?: SmmBoostOrder }> => {
-      if (!authUser) {
-        openAuthModal('Sign in to boost your social media account');
-        return { ok: false, error: 'Sign in required to place a social boost order.' };
-      }
-      if (isDeviceOffline()) {
-        return { ok: false, error: 'You are offline — reconnect to place a boost order.' };
-      }
-
-      setSmmSubmitting(true);
-      try {
-        const sbToken = await getAuthAccessToken();
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-        };
-        if (sbToken) {
-          headers.Authorization = `Bearer ${sbToken}`;
-        }
-        const res = await fetch('/api/smm/order', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(payload),
-        });
-        const data = await parseJsonResponse<{
-          ok?: boolean;
-          order?: SmmBoostOrder;
-          walletBalance?: number;
-          error?: string;
-          code?: string;
-          moderation?: UserModerationLockoutState;
-        }>(res);
-
-        if (handleModerationHttpFailure(res.status, data)) {
-          return { ok: false, error: data.error || 'Account access restricted.' };
-        }
-        if (typeof data.walletBalance === 'number') {
-          setWalletBalance(data.walletBalance);
-        }
-        if (!res.ok || !data.ok || !data.order) {
-          return {
-            ok: false,
-            error: data.error || 'Unable to submit social boost order.',
-          };
-        }
-
-        const createdOrder = data.order;
-        setSmmOrders((prev) => [
-          createdOrder,
-          ...prev.filter((item) => item.order !== createdOrder.order),
-        ]);
-        void fetchUserTransfers();
-        showToast(`Boost order #${createdOrder.order} submitted!`);
-        return { ok: true, order: createdOrder };
-      } catch (err) {
-        return {
-          ok: false,
-          error: isOfflineNetworkError(err)
-            ? 'Network offline — check your connection and try again.'
-            : err instanceof Error
-              ? err.message
-              : 'Unable to submit social boost order.',
-        };
-      } finally {
-        setSmmSubmitting(false);
-      }
-    },
-    [
-      authUser,
-      openAuthModal,
-      getAuthAccessToken,
-      handleModerationHttpFailure,
-      fetchUserTransfers,
-      showToast,
-    ]
-  );
-
-  const handleCheckSmmStatus = useCallback(
-    async (orderId: number, silent = false) => {
-      if (!authUser) {
-        if (!silent) {
-          openAuthModal('Sign in to check boost order status');
-        }
-        return;
-      }
-      if (isDeviceOffline()) {
-        if (!silent) {
-          showToast('Offline — reconnect to check status');
-        }
-        return;
-      }
-
-      if (!silent) {
-        setSmmCheckingOrderId(orderId);
-      }
-      try {
-        const sbToken = await getAuthAccessToken();
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-        };
-        if (sbToken) {
-          headers.Authorization = `Bearer ${sbToken}`;
-        }
-        const res = await fetch('/api/smm/status', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ order: orderId }),
-        });
-        const data = await parseJsonResponse<{
-          ok?: boolean;
-          order?: number;
-          status?: string;
-          startCount?: string | null;
-          remains?: string | null;
-          error?: string;
-          code?: string;
-          moderation?: UserModerationLockoutState;
-        }>(res);
-
-        if (handleModerationHttpFailure(res.status, data)) {
-          return;
-        }
-        if (!res.ok || !data.ok) {
-          if (!silent) {
-            showToast(data.error || 'Could not check boost status right now');
-          }
-          return;
-        }
-
-        const nextStatus = data.status || 'Pending';
-        setSmmOrders((prev) =>
-          prev.map((item) =>
-            item.order === orderId
-              ? {
-                  ...item,
-                  status: nextStatus,
-                  startCount:
-                    data.startCount !== undefined ? data.startCount : item.startCount,
-                  remains: data.remains !== undefined ? data.remains : item.remains,
-                  updatedAt: new Date().toISOString(),
-                }
-              : item
-          )
-        );
-        if (!silent) {
-          showToast(`Order #${orderId}: ${nextStatus}`);
-        }
-      } catch (err) {
-        if (!silent) {
-          showToast(
-            isOfflineNetworkError(err)
-              ? 'Offline — reconnect to check status'
-              : err instanceof Error
-                ? err.message
-                : 'Could not check boost status'
-          );
-        }
-      } finally {
-        if (!silent) {
-          setSmmCheckingOrderId(null);
-        }
-      }
-    },
-    [authUser, openAuthModal, getAuthAccessToken, handleModerationHttpFailure, showToast]
-  );
-
-  const handleRequestSmmRefill = useCallback(
-    async (orderId: number) => {
-      if (!authUser) {
-        openAuthModal('Sign in to request a boost refill');
-        return;
-      }
-      if (isDeviceOffline()) {
-        showToast('Offline — reconnect to request refill');
-        return;
-      }
-
-      setSmmRefillingOrderId(orderId);
-      try {
-        const sbToken = await getAuthAccessToken();
-        const headers: Record<string, string> = {
-          'Content-Type': 'application/json',
-        };
-        if (sbToken) {
-          headers.Authorization = `Bearer ${sbToken}`;
-        }
-        const res = await fetch('/api/smm/refill', {
-          method: 'POST',
-          headers,
-          body: JSON.stringify({ order: orderId }),
-        });
-        const data = await parseJsonResponse<{
-          ok?: boolean;
-          order?: number;
-          refillId?: number | null;
-          refillStatus?: string;
-          error?: string;
-          code?: string;
-          moderation?: UserModerationLockoutState;
-        }>(res);
-
-        if (handleModerationHttpFailure(res.status, data)) {
-          return;
-        }
-        if (!res.ok || !data.ok) {
-          showToast(data.error || 'Refill not ready yet for this order');
-          return;
-        }
-
-        const nextRefillStatus = data.refillStatus || 'Refill Requested';
-        setSmmOrders((prev) =>
-          prev.map((item) =>
-            item.order === orderId
-              ? {
-                  ...item,
-                  refillId: data.refillId ?? item.refillId ?? null,
-                  refillStatus: nextRefillStatus,
-                  updatedAt: new Date().toISOString(),
-                }
-              : item
-          )
-        );
-        showToast(`Order #${orderId}: ${nextRefillStatus}`);
-      } catch (err) {
-        showToast(
-          isOfflineNetworkError(err)
-            ? 'Offline — reconnect to request refill'
-            : err instanceof Error
-              ? err.message
-              : 'Could not request refill'
-        );
-      } finally {
-        setSmmRefillingOrderId(null);
-      }
-    },
-    [authUser, openAuthModal, getAuthAccessToken, handleModerationHttpFailure, showToast]
-  );
-
   const selectedOrder =
     activeOrders.find((o) => o.id === selectedOrderId) || activeOrders[0] || null;
 
@@ -4808,7 +4490,6 @@ export default function App() {
     if (!isOnline || isDeviceOffline()) return;
     void loadServices();
     void loadLowestDeals();
-    void loadSmmServices();
     void (async () => {
       try {
         const res = await fetch('/api/email/domains');
@@ -4832,54 +4513,6 @@ export default function App() {
     void loadServices();
     void loadLowestDeals(true);
   }, [isOnline, numbersLock.locked, loadServices, loadLowestDeals]);
-
-  useEffect(() => {
-    if (
-      activeTab === 'numbers' &&
-      isOnline &&
-      !isDeviceOffline() &&
-      smmConfigured &&
-      smmServices.length === 0 &&
-      !smmLoading &&
-      !smmServicesError
-    ) {
-      void loadSmmServices();
-    }
-  }, [activeTab, isOnline, smmConfigured, smmServices.length, smmLoading, smmServicesError, loadSmmServices]);
-
-  useEffect(() => {
-    if (!authUser || !isOnline || isDeviceOffline()) return;
-    let active = true;
-    void (async () => {
-      try {
-        const sbToken = await getAuthAccessToken();
-        if (!sbToken || !active) return;
-        const res = await fetch('/api/smm/orders', {
-          headers: { Authorization: `Bearer ${sbToken}` },
-        });
-        if (!res.ok) return;
-        const data = await parseJsonResponse<{ ok?: boolean; orders?: SmmBoostOrder[] }>(res);
-        if (active && data.ok && Array.isArray(data.orders) && data.orders.length > 0) {
-          setSmmOrders((prev) => {
-            const byId = new Map<number, SmmBoostOrder>();
-            for (const item of prev) byId.set(item.order, item);
-            for (const srvItem of data.orders!) {
-              const existing = byId.get(srvItem.order);
-              byId.set(srvItem.order, existing ? { ...existing, ...srvItem } : srvItem);
-            }
-            return Array.from(byId.values()).sort(
-              (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)
-            );
-          });
-        }
-      } catch {
-        // non-blocking
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [authUser?.id, isOnline, getAuthAccessToken]);
 
   const handleDeleteEmailAccount = useCallback(
     (address: string) => {
@@ -5235,7 +4868,6 @@ export default function App() {
     }
     void loadServices();
     void loadLowestDeals();
-    void loadSmmServices();
     void syncServerWalletBalance();
     void syncWallpaperSubscription();
     void syncBadgeSubscription();
@@ -5882,18 +5514,6 @@ export default function App() {
             onReuseFromHistory={handleReuseFromHistory}
             onDeleteFromHistory={handleDeleteFromHistory}
             onCopyText={handleCopyText}
-            smmConfigured={smmConfigured}
-            smmLoading={smmLoading}
-            smmServicesError={smmServicesError}
-            smmServices={smmServices}
-            smmOrders={smmOrders}
-            smmSubmitting={smmSubmitting}
-            smmCheckingOrderId={smmCheckingOrderId}
-            smmRefillingOrderId={smmRefillingOrderId}
-            onRefreshSmmServices={() => void loadSmmServices(true)}
-            onPlaceSmmOrder={handlePlaceSmmOrder}
-            onCheckSmmStatus={handleCheckSmmStatus}
-            onRequestSmmRefill={handleRequestSmmRefill}
           />
         )}
 

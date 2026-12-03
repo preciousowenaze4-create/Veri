@@ -933,6 +933,10 @@ const BUILDFOLLOWS_PRIORITY_ENV_NAMES = [
   'SMM_KEY',
   'SMM_TOKEN',
   'SOCIAL_BOOST_API_KEY',
+  'BOOST_API_KEY',
+  'BOOST_KEY',
+  'FOLLOW_API_KEY',
+  'FOLLOWS_API_KEY',
   'VITE_SMM_API_KEY',
 ] as const;
 
@@ -955,7 +959,7 @@ function cleanBuildFollowsKeyValue(rawValue: string): string {
   let cleaned = raw
     .replace(/^["'`]|["'`]$/g, '')
     .replace(
-      /^(?:BUILDFOLLOWS_API_KEY|BUILDFOLLOWS_KEY|BUILDFOLLOW_API_KEY|BUILD_FOLLOWS_API_KEY|SMM_API_KEY|SMM_KEY|VITE_BUILDFOLLOWS_API_KEY|api_key|key)\s*=\s*/i,
+      /^(?:BUILDFOLLOWS_API_KEY|BUILDFOLLOWS_KEY|BUILDFOLLOW_API_KEY|BUILD_FOLLOWS_API_KEY|SMM_API_KEY|SMM_KEY|BOOST_API_KEY|FOLLOWS_API_KEY|VITE_BUILDFOLLOWS_API_KEY|api_key|key)\s*=\s*/i,
       ''
     )
     .replace(/^Bearer\s+/i, '')
@@ -991,7 +995,7 @@ function getBuildFollowsApiKeyCandidates(): Array<{ envName: string; key: string
 
   for (const envName of Object.keys(process.env)) {
     if (
-      /(?:build.?follow|smm.?panel|smm.?(?:api|key|token)|social.?boost.?(?:api|key|token))/i.test(
+      /(?:build.?follow|smm.?panel|smm.?(?:api|key|token)|(?:social.?boost|boost|follows?).?(?:api|key|token))/i.test(
         envName
       ) &&
       !/(?:url|endpoint|host|domain|webhook)/i.test(envName)
@@ -9971,83 +9975,6 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       return value;
     };
 
-    const getSmmHealthCheck = async () => {
-      const candidates = getBuildFollowsApiKeyCandidates();
-      const candidateEnvNames = candidates.map((c) => c.envName);
-      if (candidates.length === 0) {
-        return {
-          configured: false,
-          authenticated: false,
-          matchedEnvName: null as string | null,
-          candidateEnvNames: [] as string[],
-          servicesCount: smmServicesCache?.services.length || 0,
-          currency: smmServicesCache?.providerCurrency || null,
-          error:
-            'No BuildFollows API key environment variable detected on this server (expected BUILDFOLLOWS_API_KEY).',
-        };
-      }
-
-      if (
-        !forceProbe &&
-        smmServicesCache &&
-        smmServicesCache.services.length > 0 &&
-        Date.now() < smmServicesCache.expiresAtMs
-      ) {
-        return {
-          configured: true,
-          authenticated: true,
-          matchedEnvName: candidates[0].envName,
-          candidateEnvNames,
-          servicesCount: smmServicesCache.services.length,
-          currency: smmServicesCache.providerCurrency,
-          error: null as string | null,
-        };
-      }
-
-      let lastErrMsg: string | null = null;
-      for (const candidate of candidates) {
-        try {
-          const balRes = await callBuildFollowsApiRaw<{
-            balance?: string | number;
-            currency?: string;
-          }>({ action: 'balance' }, candidate.key, 3500);
-          preferredBuildFollowsKey = candidate.key;
-          return {
-            configured: true,
-            authenticated: true,
-            matchedEnvName: candidate.envName,
-            candidateEnvNames,
-            servicesCount: smmServicesCache?.services.length || 0,
-            currency: balRes?.currency ? String(balRes.currency).toUpperCase() : 'USD',
-            error: null as string | null,
-          };
-        } catch (err) {
-          lastErrMsg = err instanceof Error ? err.message : 'BuildFollows check failed';
-          if (!/invalid\s*(?:api\s*)?key|bad\s*(?:api\s*)?key|unauthorized|incorrect\s*key/i.test(lastErrMsg)) {
-            return {
-              configured: true,
-              authenticated: false,
-              matchedEnvName: candidate.envName,
-              candidateEnvNames,
-              servicesCount: smmServicesCache?.services.length || 0,
-              currency: null,
-              error: lastErrMsg,
-            };
-          }
-        }
-      }
-
-      return {
-        configured: true,
-        authenticated: false,
-        matchedEnvName: candidates[0]?.envName || null,
-        candidateEnvNames,
-        servicesCount: smmServicesCache?.services.length || 0,
-        currency: null,
-        error: lastErrMsg || 'BuildFollows rejected the configured API key.',
-      };
-    };
-
     const [
       mailboxesProbe,
       messagesProbe,
@@ -10062,7 +9989,6 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       legacyAuditLogs,
       dnsCheck,
       domainConnection,
-      smmHealth,
     ] = await Promise.all([
       probeTable('mailboxes', 'address, username, domain, account_mode, created_at, is_deleted'),
       probeTable(
@@ -10084,7 +10010,6 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       fetchLegacyAuditLogs(),
       getDnsCheckCached(),
       getDomainConnectionCached(),
-      getSmmHealthCheck(),
     ]);
 
     const mergedAttemptsMap = new Map<string, InboundAttemptLog>();
@@ -10304,7 +10229,6 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
         supabaseConfigured,
         supabaseServiceRoleConfigured: serviceRoleConfigured,
       },
-      smmHealth,
       dnsCheck,
       domainConnection,
       connectionErrors,

@@ -1046,6 +1046,32 @@ function getPaystackSecretKey(): string {
   return cleaned;
 }
 
+function getNowPaymentsApiKey(): string {
+  const raw = (
+    process.env.NOWPAYMENTS_API_KEY ||
+    process.env.NOWPAYMENTS_KEY ||
+    ''
+  ).trim();
+  const cleaned = raw.replace(/^["']|["']$/g, '').trim();
+  if (!cleaned || cleaned === 'MY_NOWPAYMENTS_API_KEY' || cleaned.startsWith('MY_')) {
+    return '';
+  }
+  return cleaned;
+}
+
+function getNowPaymentsIpnSecret(): string {
+  const raw = (
+    process.env.NOWPAYMENTS_IPN_SECRET ||
+    process.env.NOWPAYMENTS_IPN_KEY ||
+    ''
+  ).trim();
+  const cleaned = raw.replace(/^["']|["']$/g, '').trim();
+  if (!cleaned || cleaned === 'MY_NOWPAYMENTS_IPN_SECRET' || cleaned.startsWith('MY_')) {
+    return '';
+  }
+  return cleaned;
+}
+
 function normalizeSupabaseUrl(raw?: string): string {
   const cleaned = (raw || '').trim().replace(/^["']|["']$/g, '').trim();
   if (!cleaned) return '';
@@ -1129,6 +1155,10 @@ interface ExchangeRates {
   RUB: number;
   EUR: number;
   GBP: number;
+  CAD: number;
+  GHS: number;
+  KES: number;
+  ZAR: number;
   expiresAt: number;
 }
 
@@ -1137,13 +1167,103 @@ let cachedExchangeRates: ExchangeRates = {
   RUB: 85,
   EUR: 0.92,
   GBP: 0.78,
+  CAD: 1.38,
+  GHS: 14.5,
+  KES: 129,
+  ZAR: 18.0,
   expiresAt: 0,
 };
 
-async function getExchangeRates(): Promise<ExchangeRates> {
+type SupportedDepositCurrency = 'NGN' | 'USD' | 'GBP' | 'EUR' | 'CAD' | 'GHS' | 'KES' | 'ZAR';
+
+interface DepositCurrencyMeta {
+  code: SupportedDepositCurrency;
+  symbol: string;
+  name: string;
+  minAmount: number;
+  presets: number[];
+  decimals: number;
+}
+
+const DEPOSIT_CURRENCY_SPECS: Record<SupportedDepositCurrency, DepositCurrencyMeta> = {
+  NGN: {
+    code: 'NGN',
+    symbol: '₦',
+    name: 'Nigerian Naira',
+    minAmount: 100,
+    presets: [500, 1000, 2000, 5000, 10000, 20000],
+    decimals: 0,
+  },
+  USD: {
+    code: 'USD',
+    symbol: '$',
+    name: 'US Dollar',
+    minAmount: 1,
+    presets: [2, 5, 10, 25, 50, 100],
+    decimals: 2,
+  },
+  GBP: {
+    code: 'GBP',
+    symbol: '£',
+    name: 'British Pound',
+    minAmount: 1,
+    presets: [2, 5, 10, 25, 50, 100],
+    decimals: 2,
+  },
+  EUR: {
+    code: 'EUR',
+    symbol: '€',
+    name: 'Euro',
+    minAmount: 1,
+    presets: [2, 5, 10, 25, 50, 100],
+    decimals: 2,
+  },
+  CAD: {
+    code: 'CAD',
+    symbol: 'CA$',
+    name: 'Canadian Dollar',
+    minAmount: 2,
+    presets: [5, 10, 20, 50, 100, 200],
+    decimals: 2,
+  },
+  GHS: {
+    code: 'GHS',
+    symbol: '₵',
+    name: 'Ghanaian Cedi',
+    minAmount: 5,
+    presets: [20, 50, 100, 200, 500, 1000],
+    decimals: 2,
+  },
+  KES: {
+    code: 'KES',
+    symbol: 'KSh',
+    name: 'Kenyan Shilling',
+    minAmount: 50,
+    presets: [200, 500, 1000, 2500, 5000, 10000],
+    decimals: 0,
+  },
+  ZAR: {
+    code: 'ZAR',
+    symbol: 'R',
+    name: 'South African Rand',
+    minAmount: 10,
+    presets: [50, 100, 250, 500, 1000, 2500],
+    decimals: 2,
+  },
+};
+
+function normalizeDepositCurrency(raw: unknown): SupportedDepositCurrency {
+  const code = String(raw || 'NGN').trim().toUpperCase();
+  if (code in DEPOSIT_CURRENCY_SPECS) {
+    return code as SupportedDepositCurrency;
+  }
+  return 'NGN';
+}
+
+async function getExchangeRates(forceRefresh = false): Promise<ExchangeRates> {
   const envOverride = Number(process.env.USD_TO_NGN_RATE);
   const hasValidOverride = Number.isFinite(envOverride) && envOverride >= 500 && envOverride <= 5000;
-  if (cachedExchangeRates.expiresAt > Date.now()) {
+  if (!forceRefresh && cachedExchangeRates.expiresAt > Date.now()) {
     return {
       ...cachedExchangeRates,
       NGN: hasValidOverride ? Math.round(envOverride) : cachedExchangeRates.NGN,
@@ -1159,12 +1279,20 @@ async function getExchangeRates(): Promise<ExchangeRates> {
       const rub = Number(data.rates?.RUB);
       const eur = Number(data.rates?.EUR);
       const gbp = Number(data.rates?.GBP);
+      const cad = Number(data.rates?.CAD);
+      const ghs = Number(data.rates?.GHS);
+      const kes = Number(data.rates?.KES);
+      const zar = Number(data.rates?.ZAR);
       if (Number.isFinite(ngn) && ngn >= 500) {
         cachedExchangeRates = {
           NGN: Math.round(ngn),
           RUB: Number.isFinite(rub) && rub > 10 ? rub : cachedExchangeRates.RUB,
           EUR: Number.isFinite(eur) && eur > 0.2 ? eur : cachedExchangeRates.EUR,
           GBP: Number.isFinite(gbp) && gbp > 0.2 ? gbp : cachedExchangeRates.GBP,
+          CAD: Number.isFinite(cad) && cad > 0.2 ? cad : cachedExchangeRates.CAD,
+          GHS: Number.isFinite(ghs) && ghs > 1 ? ghs : cachedExchangeRates.GHS,
+          KES: Number.isFinite(kes) && kes > 10 ? kes : cachedExchangeRates.KES,
+          ZAR: Number.isFinite(zar) && zar > 1 ? zar : cachedExchangeRates.ZAR,
           expiresAt: Date.now() + 6 * 60 * 60 * 1000,
         };
       }
@@ -1183,6 +1311,31 @@ async function getUsdToNgnRate(): Promise<number> {
   return rates.NGN;
 }
 
+function getCurrencyRateToNgn(currency: string, rates: ExchangeRates): number {
+  const code = (currency || 'NGN').toUpperCase().trim();
+  if (code === 'NGN') return 1;
+  if (code === 'USD' || code === 'USDT' || code === 'USDC') return rates.NGN;
+  if (code === 'GBP') return rates.NGN / rates.GBP;
+  if (code === 'EUR') return rates.NGN / rates.EUR;
+  if (code === 'CAD') return rates.NGN / rates.CAD;
+  if (code === 'GHS') return rates.NGN / rates.GHS;
+  if (code === 'KES') return rates.NGN / rates.KES;
+  if (code === 'ZAR') return rates.NGN / rates.ZAR;
+  if (code === 'RUB' || code === 'RUR') return rates.NGN / rates.RUB;
+  return rates.NGN;
+}
+
+function convertDepositAmountToNgn(
+  amount: number,
+  currency: string,
+  rates: ExchangeRates
+): number {
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  const code = (currency || 'NGN').toUpperCase().trim();
+  if (code === 'NGN') return Math.round(amount);
+  return Math.max(1, Math.round(amount * getCurrencyRateToNgn(code, rates)));
+}
+
 function convertCurrencyAmountToUsd(
   amount: number,
   currency: string,
@@ -1198,6 +1351,18 @@ function convertCurrencyAmountToUsd(
   }
   if (code === 'GBP') {
     return roundUnitPrice(amount / rates.GBP);
+  }
+  if (code === 'CAD') {
+    return roundUnitPrice(amount / rates.CAD);
+  }
+  if (code === 'GHS') {
+    return roundUnitPrice(amount / rates.GHS);
+  }
+  if (code === 'KES') {
+    return roundUnitPrice(amount / rates.KES);
+  }
+  if (code === 'ZAR') {
+    return roundUnitPrice(amount / rates.ZAR);
   }
   if (code === 'NGN') {
     return roundUnitPrice(amount / rates.NGN);
@@ -16387,7 +16552,12 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
             provider: providerLabel,
             txType: 'deposit',
             senderUserId: null,
-            senderEmail: providerLabel === 'paystack' ? 'Paystack Checkout' : 'VeriBox Test Credit',
+            senderEmail:
+              providerLabel === 'paystack'
+                ? 'Paystack Checkout'
+                : providerLabel === 'nowpayments'
+                  ? 'NOWPayments Crypto'
+                  : 'VeriBox Test Credit',
             recipientUserId: safeUserId,
             recipientEmail: ownerEmail,
             details: detailsText,
@@ -16404,7 +16574,12 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
             provider: providerLabel,
             tx_type: 'deposit',
             sender_user_id: null,
-            sender_email: providerLabel === 'paystack' ? 'Paystack Checkout' : 'VeriBox Test Credit',
+            sender_email:
+              providerLabel === 'paystack'
+                ? 'Paystack Checkout'
+                : providerLabel === 'nowpayments'
+                  ? 'NOWPayments Crypto'
+                  : 'VeriBox Test Credit',
             recipient_user_id: safeUserId,
             recipient_email: ownerEmail,
             details: detailsText,
@@ -16474,7 +16649,12 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       provider: providerLabel,
       txType: 'deposit',
       senderUserId: null,
-      senderEmail: providerLabel === 'paystack' ? 'Paystack Checkout' : 'VeriBox Test Credit',
+      senderEmail:
+        providerLabel === 'paystack'
+          ? 'Paystack Checkout'
+          : providerLabel === 'nowpayments'
+            ? 'NOWPayments Crypto'
+            : 'VeriBox Test Credit',
       recipientUserId: safeUserId,
       recipientEmail: resolvedEmail,
       details: detailsText,
@@ -16666,14 +16846,218 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     });
   });
 
-  app.get('/api/wallet/status', (_req, res) => {
+  const cryptoDepositIntentMap = new Map<
+    string,
+    {
+      reference: string;
+      userId: string;
+      email: string | null;
+      usdAmount: number;
+      amountNgn: number;
+      payCurrency: string;
+      invoiceId: string | null;
+      invoiceUrl: string | null;
+      createdAt: string;
+    }
+  >();
+
+  async function saveCryptoDepositIntent(intent: {
+    reference: string;
+    userId: string;
+    email: string | null;
+    usdAmount: number;
+    amountNgn: number;
+    payCurrency: string;
+    invoiceId: string | null;
+    invoiceUrl: string | null;
+    createdAt: string;
+  }) {
+    cryptoDepositIntentMap.set(intent.reference, intent);
+    const sb = getSupabaseServerClient();
+    if (sb) {
+      try {
+        await sb.from('user_moderation').upsert(
+          {
+            user_id: `crypto_intent:${intent.reference}`,
+            email: intent.email,
+            status: 'meta',
+            reason: JSON.stringify(intent),
+            updated_by: intent.email || intent.userId,
+            updated_at: intent.createdAt,
+          },
+          { onConflict: 'user_id' }
+        );
+      } catch {
+        // Non-blocking
+      }
+    }
+  }
+
+  async function loadCryptoDepositIntent(reference: string) {
+    const cached = cryptoDepositIntentMap.get(reference);
+    if (cached) return cached;
+    const sb = getSupabaseServerClient();
+    if (sb) {
+      try {
+        const { data } = await sb
+          .from('user_moderation')
+          .select('reason')
+          .eq('user_id', `crypto_intent:${reference}`)
+          .maybeSingle();
+        if (data?.reason) {
+          const parsed = JSON.parse(String(data.reason));
+          if (parsed && typeof parsed === 'object' && parsed.reference === reference) {
+            cryptoDepositIntentMap.set(reference, parsed);
+            return parsed as NonNullable<ReturnType<typeof cryptoDepositIntentMap.get>>;
+          }
+        }
+      } catch {
+        // Non-blocking
+      }
+    }
+    return null;
+  }
+
+  function sortObjectDeep(input: unknown): unknown {
+    if (Array.isArray(input)) {
+      return input.map(sortObjectDeep);
+    }
+    if (input && typeof input === 'object') {
+      const entries = Object.entries(input as Record<string, unknown>).sort(([a], [b]) =>
+        a.localeCompare(b)
+      );
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of entries) {
+        out[k] = sortObjectDeep(v);
+      }
+      return out;
+    }
+    return input;
+  }
+
+  function formatMultiCurrencyDetail(
+    prefix: string,
+    sourceCurrency: string | null | undefined,
+    sourceAmount: number | null | undefined,
+    amountNgn: number,
+    channel?: string | null
+  ): string {
+    const cur = String(sourceCurrency || 'NGN').trim().toUpperCase();
+    const spec = DEPOSIT_CURRENCY_SPECS[cur as SupportedDepositCurrency];
+    if (cur && cur !== 'NGN' && typeof sourceAmount === 'number' && Number.isFinite(sourceAmount) && sourceAmount > 0) {
+      const formattedSource =
+        cur === 'KES'
+          ? `${spec?.symbol || ''}${Math.round(sourceAmount).toLocaleString()} ${cur}`
+          : `${spec?.symbol || ''}${sourceAmount.toLocaleString('en-US', {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })} ${cur}`;
+      return `${prefix} (${formattedSource} → ₦${amountNgn.toLocaleString()})`;
+    }
+    return channel ? `${prefix} (${channel})` : prefix;
+  }
+
+  async function resolveVerifiedDepositNgnAmount(params: {
+    paidMajor: number;
+    paidCurrency: string;
+    metaAmountNgn?: number;
+    metaSourceCurrency?: string;
+    metaSourceAmount?: number;
+  }): Promise<number> {
+    const paidCur = String(params.paidCurrency || 'NGN').trim().toUpperCase();
+    if (paidCur === 'NGN') {
+      return Math.max(0, Math.round(params.paidMajor));
+    }
+    const rates = await getExchangeRates();
+    const serverConvertedNgn = convertDepositAmountToNgn(params.paidMajor, paidCur, rates);
+    if (
+      typeof params.metaAmountNgn === 'number' &&
+      Number.isFinite(params.metaAmountNgn) &&
+      params.metaAmountNgn > 0 &&
+      params.metaSourceCurrency &&
+      params.metaSourceCurrency.toUpperCase() === paidCur &&
+      typeof params.metaSourceAmount === 'number' &&
+      Math.abs(params.paidMajor - params.metaSourceAmount) < 0.05
+    ) {
+      const quoted = Math.round(params.metaAmountNgn);
+      const lowerBound = Math.floor(serverConvertedNgn * 0.85);
+      const upperBound = Math.ceil(serverConvertedNgn * 1.15);
+      return Math.min(Math.max(quoted, lowerBound), upperBound);
+    }
+    return serverConvertedNgn;
+  }
+
+  app.get('/api/wallet/status', async (_req, res) => {
     const key = getPaystackSecretKey();
     const { url: sbUrl, key: sbKey } = getSupabaseServerConfig();
+    const cryptoConfigured = Boolean(getNowPaymentsApiKey());
+    const rates = await getExchangeRates();
     res.json({
       configured: Boolean(key),
       paystackMode: key ? (key.startsWith('sk_test_') ? 'test' : 'live') : 'unconfigured',
+      cryptoConfigured,
+      cryptoProvider: cryptoConfigured ? 'nowpayments' : null,
       supabaseConfigured: Boolean(sbUrl && sbKey.length >= 10),
       currency: 'NGN',
+      usdToNgn: rates.NGN,
+      supportedCurrencies: Object.keys(DEPOSIT_CURRENCY_SPECS),
+    });
+  });
+
+  app.get('/api/wallet/rates', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    const force = req.query.refresh === '1';
+    const rates = await getExchangeRates(force);
+    const paystackKey = getPaystackSecretKey();
+    const cryptoConfigured = Boolean(getNowPaymentsApiKey());
+    const directPaystackList = (process.env.PAYSTACK_DIRECT_CURRENCIES || 'USD,GHS,KES,ZAR')
+      .split(',')
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+
+    const currencies = (Object.keys(DEPOSIT_CURRENCY_SPECS) as SupportedDepositCurrency[]).map(
+      (code) => {
+        const spec = DEPOSIT_CURRENCY_SPECS[code];
+        const rateToNgn = getCurrencyRateToNgn(code, rates);
+        const minByNgn = code === 'NGN' ? 100 : Math.max(spec.minAmount, Math.ceil((100 / rateToNgn) * 100) / 100);
+        return {
+          ...spec,
+          minAmount: code === 'NGN' ? 100 : Math.max(spec.minAmount, Number(minByNgn.toFixed(spec.decimals))),
+          rateToNgn: Math.round(rateToNgn * 100) / 100,
+          paystackDirect: code === 'NGN' || directPaystackList.includes(code),
+        };
+      }
+    );
+
+    res.json({
+      baseCurrency: 'NGN',
+      usdToNgn: rates.NGN,
+      rates: {
+        NGN: 1,
+        USD: rates.NGN,
+        USDT: rates.NGN,
+        USDC: rates.NGN,
+        GBP: Math.round(getCurrencyRateToNgn('GBP', rates) * 100) / 100,
+        EUR: Math.round(getCurrencyRateToNgn('EUR', rates) * 100) / 100,
+        CAD: Math.round(getCurrencyRateToNgn('CAD', rates) * 100) / 100,
+        GHS: Math.round(getCurrencyRateToNgn('GHS', rates) * 100) / 100,
+        KES: Math.round(getCurrencyRateToNgn('KES', rates) * 100) / 100,
+        ZAR: Math.round(getCurrencyRateToNgn('ZAR', rates) * 100) / 100,
+      },
+      currencies,
+      paystackConfigured: Boolean(paystackKey),
+      paystackMode: paystackKey ? (paystackKey.startsWith('sk_test_') ? 'test' : 'live') : 'unconfigured',
+      cryptoConfigured,
+      cryptoProvider: cryptoConfigured ? 'nowpayments' : null,
+      cryptoCurrencies: [
+        { code: 'usdttrc20', label: 'USDT (TRC20)', short: 'USDT', network: 'TRON', minUsd: 2 },
+        { code: 'usdterc20', label: 'USDT (ERC20)', short: 'USDT', network: 'Ethereum', minUsd: 5 },
+        { code: 'usdc', label: 'USDC', short: 'USDC', network: 'Multi-chain', minUsd: 2 },
+        { code: 'sol', label: 'Solana (SOL)', short: 'SOL', network: 'Solana', minUsd: 2 },
+        { code: 'btc', label: 'Bitcoin (BTC)', short: 'BTC', network: 'Bitcoin', minUsd: 5 },
+        { code: 'ltc', label: 'Litecoin (LTC)', short: 'LTC', network: 'Litecoin', minUsd: 2 },
+      ],
+      updatedAt: new Date().toISOString(),
     });
   });
 
@@ -16701,11 +17085,27 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     const modCaller = await assertCallerNotModerated(req, res);
     if (!modCaller) return;
     const caller = await getVerifiedSupabaseBearerUser(req);
-    const amount = Number(req.body?.amount);
-    if (!Number.isFinite(amount) || amount < 100) {
-      res.status(400).json({ error: 'Minimum deposit is ₦100' });
+    const currency = normalizeDepositCurrency(req.body?.currency);
+    const rawAmount = Number(req.body?.amount);
+    const spec = DEPOSIT_CURRENCY_SPECS[currency];
+
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 10_000_000) {
+      res.status(400).json({ error: 'Invalid deposit amount' });
       return;
     }
+
+    const rates = await getExchangeRates();
+    const amountNgn = convertDepositAmountToNgn(rawAmount, currency, rates);
+    if (amountNgn < 100) {
+      res.status(400).json({
+        error: `Minimum deposit is ₦100 equivalent (${spec.symbol}${spec.minAmount} ${currency})`,
+      });
+      return;
+    }
+
+    const rateToNgn = getCurrencyRateToNgn(currency, rates);
+    const sourceAmount =
+      currency === 'NGN' ? amountNgn : Math.round(rawAmount * 100) / 100;
 
     const userId = normalizeWalletUserId(caller?.id || modCaller.userId || req.body?.userId);
     const email =
@@ -16720,7 +17120,11 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       res.json({
         configured: false,
         demoMode: true,
-        amount,
+        amount: amountNgn,
+        amountNgn,
+        sourceCurrency: currency,
+        sourceAmount,
+        exchangeRate: Math.round(rateToNgn * 100) / 100,
         userId,
         message: 'Payment gateway key is pending environment configuration.',
       });
@@ -16735,50 +17139,94 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         `${proto}://${req.headers.host}`;
 
       const callbackUrl = `${origin}/?payment_verify=1`;
+      const paystackNativeSupported = ['NGN', 'USD', 'GHS', 'KES', 'ZAR'];
+      const tryNative =
+        currency !== 'NGN' &&
+        paystackNativeSupported.includes(currency) &&
+        req.body?.chargeInSourceCurrency !== false;
 
-      const response = await fetch('https://api.paystack.co/transaction/initialize', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${secretKey}`,
-          'Content-Type': 'application/json',
-          'User-Agent': USER_AGENT,
-        },
-        body: JSON.stringify({
-          email,
-          amount: Math.round(amount * 100),
-          callback_url: callbackUrl,
-          channels: ['card', 'bank', 'ussd', 'bank_transfer', 'mobile_money'],
-          metadata: {
-            walletDeposit: true,
-            paymentPurpose: 'wallet_deposit',
-            userId,
-            amountNgn: Math.round(amount),
-            timestamp: new Date().toISOString(),
+      const callPaystackInitialize = async (chargeCurrency: string, chargeMajorAmount: number) => {
+        const channels =
+          chargeCurrency === 'NGN'
+            ? ['card', 'bank', 'ussd', 'bank_transfer', 'mobile_money']
+            : ['card', 'mobile_money'];
+        const response = await fetch('https://api.paystack.co/transaction/initialize', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${secretKey}`,
+            'Content-Type': 'application/json',
+            'User-Agent': USER_AGENT,
           },
-        }),
-        signal: AbortSignal.timeout(9000),
-      });
+          body: JSON.stringify({
+            email,
+            amount: Math.round(chargeMajorAmount * 100),
+            currency: chargeCurrency,
+            callback_url: callbackUrl,
+            channels,
+            metadata: {
+              walletDeposit: true,
+              paymentPurpose: 'wallet_deposit',
+              userId,
+              amountNgn,
+              sourceCurrency: currency,
+              sourceAmount,
+              chargedCurrency: chargeCurrency,
+              exchangeRateUsed: Math.round(rateToNgn * 100) / 100,
+              timestamp: new Date().toISOString(),
+            },
+          }),
+          signal: AbortSignal.timeout(9000),
+        });
 
-      const data = (await response.json()) as {
-        status?: boolean;
-        message?: string;
-        data?: {
-          authorization_url: string;
-          access_code: string;
-          reference: string;
+        const data = (await response.json()) as {
+          status?: boolean;
+          message?: string;
+          data?: {
+            authorization_url: string;
+            access_code: string;
+            reference: string;
+          };
         };
+        return { ok: response.ok, status: response.status, data };
       };
 
-      if (!response.ok || !data.status || !data.data?.authorization_url) {
-        throw new Error(data.message || `Deposit initialization failed (${response.status})`);
+      let chargedCurrency = tryNative ? currency : 'NGN';
+      let chargedAmount = tryNative ? sourceAmount : amountNgn;
+      let initRes = await callPaystackInitialize(chargedCurrency, chargedAmount);
+
+      if ((!initRes.ok || !initRes.data.status) && chargedCurrency !== 'NGN') {
+        const errMsg = (initRes.data.message || '').toLowerCase();
+        if (
+          errMsg.includes('currency') ||
+          errMsg.includes('supported') ||
+          errMsg.includes('merchant') ||
+          initRes.status === 400 ||
+          initRes.status === 403
+        ) {
+          chargedCurrency = 'NGN';
+          chargedAmount = amountNgn;
+          initRes = await callPaystackInitialize('NGN', amountNgn);
+        }
+      }
+
+      if (!initRes.ok || !initRes.data.status || !initRes.data.data?.authorization_url) {
+        throw new Error(
+          initRes.data.message || `Deposit initialization failed (${initRes.status})`
+        );
       }
 
       res.json({
         configured: true,
-        authorization_url: data.data.authorization_url,
-        access_code: data.data.access_code,
-        reference: data.data.reference,
-        amount: Math.round(amount),
+        authorization_url: initRes.data.data.authorization_url,
+        access_code: initRes.data.data.access_code,
+        reference: initRes.data.data.reference,
+        amount: amountNgn,
+        amountNgn,
+        sourceCurrency: currency,
+        sourceAmount,
+        chargedCurrency,
+        chargedAmount,
+        exchangeRate: Math.round(rateToNgn * 100) / 100,
         userId,
       });
     } catch (err) {
@@ -16786,6 +17234,309 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         error: err instanceof Error ? err.message : 'Unable to initiate deposit right now',
       });
     }
+  });
+
+  app.post('/api/wallet/crypto/initialize', async (req, res) => {
+    const modCaller = await assertCallerNotModerated(req, res);
+    if (!modCaller) return;
+    const caller = await getVerifiedSupabaseBearerUser(req);
+    const apiKey = getNowPaymentsApiKey();
+
+    if (!apiKey) {
+      res.status(503).json({
+        configured: false,
+        error: 'Live crypto deposits require NOWPAYMENTS_API_KEY in server environment variables.',
+      });
+      return;
+    }
+
+    const usdAmount = Math.round(Number(req.body?.usdAmount || req.body?.amount) * 100) / 100;
+    const allowedCrypto = new Set([
+      'usdttrc20',
+      'usdterc20',
+      'usdc',
+      'usdcbase',
+      'sol',
+      'btc',
+      'ltc',
+      'trx',
+    ]);
+    const payCurrency = String(req.body?.payCurrency || 'usdttrc20').trim().toLowerCase();
+    if (!allowedCrypto.has(payCurrency)) {
+      res.status(400).json({ error: 'Unsupported cryptocurrency selected' });
+      return;
+    }
+    if (!Number.isFinite(usdAmount) || usdAmount < 2 || usdAmount > 5000) {
+      res.status(400).json({ error: 'Crypto deposit amount must be between $2 and $5,000 USD' });
+      return;
+    }
+
+    const rates = await getExchangeRates();
+    const amountNgn = convertDepositAmountToNgn(usdAmount, 'USD', rates);
+    const userId = normalizeWalletUserId(caller?.id || modCaller.userId || req.body?.userId);
+    const email =
+      caller?.email ||
+      (typeof req.body?.email === 'string' && req.body.email.includes('@')
+        ? req.body.email.trim().toLowerCase()
+        : null);
+
+    const cryptoRef = `vbcr-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+
+    try {
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https');
+      const origin =
+        (req.headers.origin as string) ||
+        (req.headers.referer ? new URL(req.headers.referer as string).origin : '') ||
+        `${proto}://${req.headers.host}`;
+
+      const npRes = await fetch('https://api.nowpayments.io/v1/invoice', {
+        method: 'POST',
+        headers: {
+          'x-api-key': apiKey,
+          'Content-Type': 'application/json',
+          'User-Agent': USER_AGENT,
+        },
+        body: JSON.stringify({
+          price_amount: usdAmount,
+          price_currency: 'usd',
+          pay_currency: payCurrency,
+          order_id: cryptoRef,
+          order_description: `VeriBox Wallet Top-Up ($${usdAmount.toFixed(2)} USD → ₦${amountNgn.toLocaleString()})`,
+          ipn_callback_url: `${origin}/api/wallet/crypto/webhook`,
+          success_url: `${origin}/?crypto_verify=1&crypto_ref=${encodeURIComponent(cryptoRef)}`,
+          cancel_url: `${origin}/`,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      const npData = (await npRes.json()) as {
+        id?: string | number;
+        invoice_url?: string;
+        message?: string;
+      };
+
+      if (!npRes.ok || !npData.invoice_url) {
+        throw new Error(npData.message || `Crypto invoice failed (${npRes.status})`);
+      }
+
+      await saveCryptoDepositIntent({
+        reference: cryptoRef,
+        userId,
+        email,
+        usdAmount,
+        amountNgn,
+        payCurrency,
+        invoiceId: npData.id ? String(npData.id) : null,
+        invoiceUrl: npData.invoice_url,
+        createdAt: new Date().toISOString(),
+      });
+
+      res.json({
+        configured: true,
+        reference: cryptoRef,
+        invoiceId: npData.id ? String(npData.id) : null,
+        invoiceUrl: npData.invoice_url,
+        usdAmount,
+        amountNgn,
+        payCurrency,
+        exchangeRate: rates.NGN,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to start crypto checkout right now',
+      });
+    }
+  });
+
+  app.post('/api/wallet/crypto/webhook', async (req, res) => {
+    const ipnSecret = getNowPaymentsIpnSecret();
+    if (!ipnSecret) {
+      res.status(503).json({ error: 'NOWPayments IPN secret not configured' });
+      return;
+    }
+
+    const sigHeader = String(req.headers['x-nowpayments-sig'] || '').trim();
+    const sortedPayload = JSON.stringify(sortObjectDeep(req.body || {}));
+    const expectedSig = crypto
+      .createHmac('sha512', ipnSecret)
+      .update(sortedPayload)
+      .digest('hex');
+
+    const sigBuf = Buffer.from(sigHeader, 'utf8');
+    const expBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      res.status(401).json({ error: 'Invalid NOWPayments IPN signature' });
+      return;
+    }
+
+    const payload = (req.body || {}) as {
+      order_id?: string;
+      payment_id?: string | number;
+      payment_status?: string;
+      price_amount?: number;
+      pay_currency?: string;
+    };
+    const status = String(payload.payment_status || '').toLowerCase();
+    const orderId = String(payload.order_id || '').trim();
+
+    if (orderId && (status === 'finished' || status === 'confirmed')) {
+      const intent = await loadCryptoDepositIntent(orderId);
+      if (intent && intent.amountNgn > 0) {
+        const result = await creditUserWallet({
+          userId: intent.userId,
+          email: intent.email || undefined,
+          amountNgn: intent.amountNgn,
+          reference: orderId,
+          channel: `crypto:${intent.payCurrency}`,
+          provider: 'nowpayments',
+          details: formatMultiCurrencyDetail(
+            `Crypto Top-Up (${intent.payCurrency.toUpperCase()})`,
+            'USD',
+            intent.usdAmount,
+            intent.amountNgn
+          ),
+        });
+        res.json({
+          received: true,
+          credited: !result.alreadyProcessed,
+          balance: result.balance,
+        });
+        return;
+      }
+    }
+
+    res.json({ received: true, ignored: true });
+  });
+
+  app.get('/api/wallet/crypto/verify/:reference', async (req, res) => {
+    const reference = String(req.params.reference || '').trim();
+    const npPaymentId = String(req.query.NP_id || req.query.paymentId || '').trim();
+    const caller = await getVerifiedSupabaseBearerUser(req);
+    if (!reference) {
+      res.status(400).json({ error: 'Missing crypto reference' });
+      return;
+    }
+
+    const sb = getSupabaseServerClient();
+    if (sb) {
+      try {
+        const { data: existingTx } = await sb
+          .from('wallet_transactions')
+          .select('reference, amount, user_id, channel, email')
+          .eq('reference', reference)
+          .maybeSingle();
+
+        if (existingTx) {
+          const ownerId = caller?.id || existingTx.user_id || 'default-wallet';
+          const { balance, supabasePersisted } = await getUserWalletBalance(
+            ownerId,
+            caller?.email || existingTx.email
+          );
+          res.json({
+            success: true,
+            alreadyProcessed: true,
+            reference,
+            amount: Math.round(Number(existingTx.amount) || 0),
+            balance,
+            supabasePersisted,
+          });
+          return;
+        }
+      } catch {
+        // Continue to NOWPayments API verification
+      }
+    }
+
+    const memTx = walletTxMap.get(reference);
+    if (memTx) {
+      res.json({
+        success: true,
+        alreadyProcessed: true,
+        reference,
+        amount: memTx.amount,
+        balance: walletBalancesMap.get(memTx.userId) ?? memTx.amount,
+      });
+      return;
+    }
+
+    const apiKey = getNowPaymentsApiKey();
+    if (!apiKey) {
+      res.status(503).json({ error: 'Crypto gateway is not configured on the server' });
+      return;
+    }
+
+    const intent = await loadCryptoDepositIntent(reference);
+    if (!intent) {
+      res.status(404).json({ error: 'Crypto deposit order not found' });
+      return;
+    }
+
+    if (npPaymentId) {
+      try {
+        const npRes = await fetch(
+          `https://api.nowpayments.io/v1/payment/${encodeURIComponent(npPaymentId)}`,
+          {
+            headers: {
+              'x-api-key': apiKey,
+              Accept: 'application/json',
+              'User-Agent': USER_AGENT,
+            },
+            signal: AbortSignal.timeout(9000),
+          }
+        );
+        const npData = (await npRes.json()) as {
+          order_id?: string;
+          payment_status?: string;
+          price_amount?: number;
+        };
+        const pStatus = String(npData.payment_status || '').toLowerCase();
+        if (
+          npRes.ok &&
+          npData.order_id === reference &&
+          (pStatus === 'finished' || pStatus === 'confirmed')
+        ) {
+          const creditResult = await creditUserWallet({
+            userId: caller?.id || intent.userId,
+            email: caller?.email || intent.email || undefined,
+            amountNgn: intent.amountNgn,
+            reference,
+            channel: `crypto:${intent.payCurrency}`,
+            provider: 'nowpayments',
+            details: formatMultiCurrencyDetail(
+              `Crypto Top-Up (${intent.payCurrency.toUpperCase()})`,
+              'USD',
+              intent.usdAmount,
+              intent.amountNgn
+            ),
+          });
+          res.json({
+            success: true,
+            alreadyProcessed: creditResult.alreadyProcessed,
+            reference,
+            amount: creditResult.amount,
+            balance: creditResult.balance,
+            supabasePersisted: creditResult.supabasePersisted,
+          });
+          return;
+        }
+        res.json({
+          success: false,
+          pending: true,
+          status: pStatus || 'waiting',
+          message: `Crypto payment is currently "${pStatus || 'waiting'}" — balance updates automatically once confirmed.`,
+        });
+        return;
+      } catch {
+        // Fall through
+      }
+    }
+
+    res.json({
+      success: false,
+      pending: true,
+      status: 'waiting',
+      message: 'Waiting for blockchain confirmation — your wallet credits automatically once confirmed.',
+    });
   });
 
   app.post('/api/wallet/webhook', async (req, res) => {
@@ -16818,6 +17569,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         reference?: string;
         status?: string;
         amount?: number;
+        currency?: string;
         channel?: string;
         customer?: { email?: string };
         metadata?: {
@@ -16830,6 +17582,9 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           billingPeriod?: string;
           bonusChoice?: string;
           badgeColor?: string;
+          amountNgn?: number;
+          sourceCurrency?: string;
+          sourceAmount?: number;
         };
       };
     };
@@ -16840,7 +17595,15 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         res.status(200).json({ received: true, ignored: true });
         return;
       }
-      const amountNgn = Math.round(Number(d.amount || 0) / 100);
+      const paidMajor = Number(d.amount || 0) / 100;
+      const paidCurrency = String(d.currency || 'NGN').toUpperCase();
+      const amountNgn = await resolveVerifiedDepositNgnAmount({
+        paidMajor,
+        paidCurrency,
+        metaAmountNgn: d.metadata?.amountNgn ? Number(d.metadata.amountNgn) : undefined,
+        metaSourceCurrency: d.metadata?.sourceCurrency,
+        metaSourceAmount: d.metadata?.sourceAmount ? Number(d.metadata.sourceAmount) : undefined,
+      });
 
       if (
         (d.metadata?.paymentPurpose === 'wallpaper_pass' || d.metadata?.wallpaperPass === true) &&
@@ -16938,6 +17701,13 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           amountNgn,
           reference: d.reference,
           channel: d.channel,
+          details: formatMultiCurrencyDetail(
+            'Paystack Top-Up',
+            d.metadata?.sourceCurrency || paidCurrency,
+            d.metadata?.sourceAmount ? Number(d.metadata.sourceAmount) : paidMajor,
+            amountNgn,
+            d.channel
+          ),
         });
         res.status(200).json({
           received: true,
@@ -17038,10 +17808,16 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         data?: {
           status: string;
           amount: number;
+          currency?: string;
           reference: string;
           channel?: string;
           customer?: { email?: string };
-          metadata?: { userId?: string };
+          metadata?: {
+            userId?: string;
+            amountNgn?: number;
+            sourceCurrency?: string;
+            sourceAmount?: number;
+          };
         };
       };
 
@@ -17074,7 +17850,16 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         return;
       }
 
-      const creditedNaira = Math.round(data.data.amount / 100);
+      const paidMajor = Number(data.data.amount || 0) / 100;
+      const paidCurrency = String(data.data.currency || 'NGN').toUpperCase();
+      const creditedNaira = await resolveVerifiedDepositNgnAmount({
+        paidMajor,
+        paidCurrency,
+        metaAmountNgn: data.data.metadata?.amountNgn ? Number(data.data.metadata.amountNgn) : undefined,
+        metaSourceCurrency: data.data.metadata?.sourceCurrency,
+        metaSourceAmount: data.data.metadata?.sourceAmount ? Number(data.data.metadata.sourceAmount) : undefined,
+      });
+
       const userId = normalizeWalletUserId(
         caller?.id ||
           (queryUserId && queryUserId !== 'default-wallet' ? queryUserId : null) ||
@@ -17088,6 +17873,13 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         amountNgn: creditedNaira,
         reference: data.data.reference || reference,
         channel: data.data.channel,
+        details: formatMultiCurrencyDetail(
+          'Paystack Top-Up',
+          data.data.metadata?.sourceCurrency || paidCurrency,
+          data.data.metadata?.sourceAmount ? Number(data.data.metadata.sourceAmount) : paidMajor,
+          creditedNaira,
+          data.data.channel
+        ),
       });
 
       res.json({
@@ -17099,6 +17891,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         reference: data.data.reference,
         channel: data.data.channel,
         customer: data.data.customer?.email,
+        sourceCurrency: data.data.metadata?.sourceCurrency || paidCurrency,
       });
     } catch (err) {
       res.status(502).json({
@@ -17170,14 +17963,22 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       });
       return;
     }
-    const amount = Number(req.body?.amount);
-    if (!Number.isFinite(amount) || amount < 100 || amount > 500000) {
+    const rawAmount = Number(req.body?.amount);
+    const currency = normalizeDepositCurrency(req.body?.currency);
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
       res.status(400).json({ error: 'Invalid amount' });
+      return;
+    }
+    const rates = await getExchangeRates();
+    const convertedNgn = convertDepositAmountToNgn(rawAmount, currency, rates);
+    if (convertedNgn < 100 || convertedNgn > 10_000_000) {
+      res.status(400).json({ error: 'Deposit must convert between ₦100 and ₦10,000,000' });
       return;
     }
     const caller = await getVerifiedSupabaseBearerUser(req);
     const userId = normalizeWalletUserId(caller?.id || req.body?.userId);
-    const rounded = Math.round(amount);
+    const rounded = Math.round(convertedNgn);
+    const sourceAmount = currency === 'NGN' ? rounded : Math.round(rawAmount * 100) / 100;
     const demoRef = `demo-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const result = await creditUserWallet({
       userId,
@@ -17185,12 +17986,14 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       amountNgn: rounded,
       reference: demoRef,
       channel: 'test_credit',
-      details: 'Test wallet top-up',
+      details: formatMultiCurrencyDetail('Test wallet top-up', currency, sourceAmount, rounded),
       provider: 'veribox_demo',
     });
     res.json({
       success: true,
       amount: rounded,
+      sourceCurrency: currency,
+      sourceAmount,
       balance: result.balance,
       supabasePersisted: result.supabasePersisted,
       demo: true,
@@ -17258,7 +18061,9 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
             ? 'VeriBox Owner'
             : provider === 'paystack'
               ? 'Paystack Checkout'
-              : 'VeriBox Top-up';
+              : provider === 'nowpayments'
+                ? 'NOWPayments Crypto'
+                : 'VeriBox Top-up';
       }
     } else if (txType === 'debit') {
       if (!senderUserId && userId) senderUserId = userId;

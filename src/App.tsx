@@ -106,6 +106,7 @@ const STORAGE_KEYS = {
   walletUserId: 'veribox_wallet_user_id_v2',
   creditedRefs: 'veribox_credited_refs_v2',
   pendingRef: 'veribox_pending_paystack_ref',
+  pendingCryptoRef: 'veribox_pending_crypto_ref',
   pendingWallpaperRef: 'veribox_pending_wallpaper_ref',
   pendingBadgeRef: 'veribox_pending_badge_ref',
   wallpaperSubCache: 'veribox_wallpaper_sub_v1',
@@ -2801,6 +2802,56 @@ export default function App() {
     [walletUserId, getAuthAccessToken, showToast, fetchUserTransfers]
   );
 
+  const verifyCryptoReference = useCallback(
+    async (reference: string, npPaymentId?: string | null) => {
+      if (!reference) return;
+      try {
+        const sbToken = await getAuthAccessToken();
+        const headers: Record<string, string> = {};
+        if (sbToken) {
+          headers.Authorization = `Bearer ${sbToken}`;
+        }
+        const query = npPaymentId ? `?NP_id=${encodeURIComponent(npPaymentId)}` : '';
+        const res = await fetch(
+          `/api/wallet/crypto/verify/${encodeURIComponent(reference)}${query}`,
+          { headers, cache: 'no-store' }
+        );
+        const data = await parseJsonResponse<{
+          success?: boolean;
+          pending?: boolean;
+          amount?: number;
+          balance?: number | null;
+          supabasePersisted?: boolean;
+          message?: string;
+        }>(res);
+        if (res.ok && data.success) {
+          try {
+            localStorage.removeItem(STORAGE_KEYS.pendingCryptoRef);
+          } catch {
+            // Non-blocking
+          }
+          const isNewForClient = markReferenceCredited(reference);
+          if (typeof data.balance === 'number' && (data.supabasePersisted || data.balance > 0)) {
+            setWalletBalance(data.balance);
+          } else if (isNewForClient && data.amount) {
+            setWalletBalance((prev) => prev + data.amount!);
+          }
+          if (isNewForClient && data.amount) {
+            showToast(
+              `Crypto deposit confirmed! ₦${data.amount.toLocaleString()} credited to wallet`
+            );
+          }
+          void fetchUserTransfers();
+        } else if (res.ok && data.pending && data.message) {
+          showToast(data.message);
+        }
+      } catch {
+        // Retry on next focus if transient
+      }
+    },
+    [getAuthAccessToken, showToast, fetchUserTransfers]
+  );
+
   const applyWallpaperSubPayload = useCallback(
     (nextState: WallpaperSubscriptionState | null) => {
       if (!nextState) return;
@@ -3165,8 +3216,19 @@ export default function App() {
     const urlReference = params.get('reference') || params.get('trxref');
     const isWallpaperVerify = params.get('wallpaper_verify') === '1';
     const isBadgeVerify = params.get('badge_verify') === '1';
+    const isCryptoVerify = params.get('crypto_verify') === '1';
+    const urlCryptoRef = params.get('crypto_ref');
+    const urlNpId = params.get('NP_id');
 
-    if (urlReference && isBadgeVerify) {
+    if (urlCryptoRef && isCryptoVerify) {
+      void verifyCryptoReference(urlCryptoRef, urlNpId).finally(() => {
+        const clean = new URL(window.location.href);
+        clean.searchParams.delete('crypto_verify');
+        clean.searchParams.delete('crypto_ref');
+        clean.searchParams.delete('NP_id');
+        window.history.replaceState({}, document.title, `${clean.pathname}${clean.search}`);
+      });
+    } else if (urlReference && isBadgeVerify) {
       void verifyBadgeReference(urlReference).finally(() => {
         const clean = new URL(window.location.href);
         clean.searchParams.delete('badge_verify');
@@ -3192,6 +3254,10 @@ export default function App() {
       });
     } else {
       try {
+        const pendingCryptoRef = localStorage.getItem(STORAGE_KEYS.pendingCryptoRef);
+        if (pendingCryptoRef) {
+          void verifyCryptoReference(pendingCryptoRef);
+        }
         const pendingBadgeRef = localStorage.getItem(STORAGE_KEYS.pendingBadgeRef);
         if (pendingBadgeRef) {
           void verifyBadgeReference(pendingBadgeRef);
@@ -3215,6 +3281,10 @@ export default function App() {
       void syncWallpaperSubscription();
       void syncBadgeSubscription();
       try {
+        const pendingCryptoRef = localStorage.getItem(STORAGE_KEYS.pendingCryptoRef);
+        if (pendingCryptoRef) {
+          void verifyCryptoReference(pendingCryptoRef);
+        }
         const pendingBadgeRef = localStorage.getItem(STORAGE_KEYS.pendingBadgeRef);
         if (pendingBadgeRef) {
           void verifyBadgeReference(pendingBadgeRef);
@@ -3238,6 +3308,7 @@ export default function App() {
     isOnline,
     authHydrated,
     verifyDepositReference,
+    verifyCryptoReference,
     verifyWallpaperReference,
     verifyBadgeReference,
     syncServerWalletBalance,

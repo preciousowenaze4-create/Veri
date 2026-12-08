@@ -10,6 +10,8 @@ export interface RealtimeNotificationItem {
   targetTab?: 'home' | 'numbers' | 'profile';
   emailMessageId?: string;
   orderId?: number;
+  brandId?: string | null;
+  brandName?: string | null;
   versionKey?: string;
   createdAt: number;
   sticky?: boolean;

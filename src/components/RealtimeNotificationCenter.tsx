@@ -5,6 +5,7 @@ import {
   requestPhoneNotificationsNow,
   type RealtimeNotificationItem,
 } from '../utils/realtimeNotifications';
+import { AppLogo } from './AppLogo';
 
 interface PhoneNotificationAccessBannerProps {
   userId?: string | null;
@@ -166,13 +167,21 @@ export function RealtimeNotificationCenter({
             className={`pointer-events-auto rounded-2xl border p-3.5 backdrop-blur-md animate-in fade-in slide-in-from-top-3 duration-200 ${accentClass}`}
           >
             <div className="flex items-start gap-2.5">
-              <div className="relative flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#D4AF37]/50 bg-[#0A0906]">
-                <img
-                  src="/pwa-192x192.png"
-                  alt="VeriBox"
-                  className="h-full w-full object-cover"
-                />
-                <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#D4AF37] text-[#0A0906]">
+              <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[#D4AF37]/50 bg-[#0A0906]">
+                {item.brandId || item.brandName ? (
+                  <AppLogo
+                    id={item.brandId || item.brandName || 'other'}
+                    name={item.brandName || item.brandId || 'App'}
+                    size="lg"
+                  />
+                ) : (
+                  <img
+                    src="/pwa-192x192.png"
+                    alt="VeriBox"
+                    className="h-full w-full rounded-xl object-cover"
+                  />
+                )}
+                <span className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-[#0A0906] bg-[#D4AF37] text-[#0A0906]">
                   <Icon className="h-2.5 w-2.5 stroke-[2.5]" />
                 </span>
               </div>

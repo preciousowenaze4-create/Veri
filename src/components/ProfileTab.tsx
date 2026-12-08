@@ -46,6 +46,8 @@ import {
   Wallet,
   XCircle,
 } from 'lucide-react';
+import { detectMessageBrand } from '../utils/detectMessageBrand';
+import { AppLogo } from './AppLogo';
 import type {
   AdminAiBrainReport,
   AdminDiagnosticsResponse,
@@ -1454,28 +1456,34 @@ export function ProfileTab({
                       Codes you copy from SMS or Email will appear here.
                     </p>
                   ) : (
-                    otpHistory.slice(0, 12).map((item) => (
-                      <div
-                        key={item.id}
-                        className="flex items-center justify-between gap-2 rounded-xl border border-[#D4AF37]/20 bg-white px-3 py-2 dark:bg-[#14120D]"
-                      >
-                        <div className="min-w-0">
-                          <p className="font-mono text-sm font-black tracking-wider text-[#1A160D] dark:text-[#F5D77A]">
-                            {item.code}
-                          </p>
-                          <p className="text-[11px] text-[#6E6552] truncate dark:text-[#A89F8C]">
-                            {item.channel} · {item.source} · {formatRelativeTime(item.copiedAt)}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleCopy(item.id, item.code, `OTP ${item.code} copied`)}
-                          className="rounded-lg border border-[#D4AF37]/25 px-2.5 py-1 text-[11px] font-bold text-[#8A6208] cursor-pointer dark:text-[#F5D77A]"
+                    otpHistory.slice(0, 12).map((item) => {
+                      const otpBrand = detectMessageBrand({ senderName: item.source });
+                      return (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2.5 rounded-xl border border-[#D4AF37]/20 bg-white px-3 py-2 dark:bg-[#14120D]"
                         >
-                          {copiedId === item.id ? 'Copied' : 'Copy'}
-                        </button>
-                      </div>
-                    ))
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <AppLogo id={otpBrand.id} name={otpBrand.name} size="md" />
+                            <div className="min-w-0">
+                              <p className="font-mono text-sm font-black tracking-wider text-[#1A160D] dark:text-[#F5D77A] tabular-nums">
+                                {item.code}
+                              </p>
+                              <p className="text-[11px] text-[#6E6552] truncate dark:text-[#A89F8C]">
+                                {item.channel} · {item.source} · {formatRelativeTime(item.copiedAt)}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(item.id, item.code, `OTP ${item.code} copied`)}
+                            className="rounded-lg border border-[#D4AF37]/25 px-2.5 py-1 text-[11px] font-bold text-[#8A6208] cursor-pointer dark:text-[#F5D77A]"
+                          >
+                            {copiedId === item.id ? 'Copied' : 'Copy'}
+                          </button>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               )}

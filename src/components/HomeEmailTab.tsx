@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   Check,
   ChevronDown,
   Copy,
+  FileText,
   Inbox,
   KeyRound,
+  LayoutTemplate,
   Loader2,
   Lock,
   MailPlus,
@@ -20,6 +22,13 @@ import {
 } from 'lucide-react';
 import type { EmailMessageDetail, EmailMessageSummary, TempEmailAccount } from '../types';
 import { formatRelativeTime } from '../utils/clipboard';
+import {
+  cleanReadableMessageText,
+  detectMessageBrand,
+  detectMessageCategory,
+  sanitizeEmailHtmlForIframe,
+} from '../utils/detectMessageBrand';
+import { AppLogo } from './AppLogo';
 
 interface HomeEmailTabProps {
   isOnline?: boolean;
@@ -114,6 +123,65 @@ export function HomeEmailTab({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [brandFilter, setBrandFilter] = useState<string>('all');
+  const [emailViewMode, setEmailViewMode] = useState<'formatted' | 'text'>('formatted');
+  const [isDarkTheme, setIsDarkTheme] = useState<boolean>(() =>
+    typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  );
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const syncTheme = () => {
+      setIsDarkTheme(document.documentElement.classList.contains('dark'));
+    };
+    syncTheme();
+    const observer = new MutationObserver(syncTheme);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    setEmailViewMode('formatted');
+  }, [selectedMessage?.id]);
+
+  const enrichedMessages = useMemo(
+    () =>
+      messages.map((msg) => {
+        const cleanIntro = cleanReadableMessageText(msg.intro);
+        const brand = detectMessageBrand({
+          senderName: msg.fromName,
+          senderAddress: msg.fromAddress,
+          subject: msg.subject,
+          text: cleanIntro,
+        });
+        const category = detectMessageCategory({
+          subject: msg.subject,
+          text: cleanIntro,
+          otp: msg.otp,
+        });
+        return { msg, cleanIntro, brand, category };
+      }),
+    [messages]
+  );
+
+  const brandFilterOptions = useMemo(() => {
+    const map = new Map<string, { id: string; name: string; count: number }>();
+    for (const item of enrichedMessages) {
+      const prev = map.get(item.brand.id);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        map.set(item.brand.id, { id: item.brand.id, name: item.brand.name, count: 1 });
+      }
+    }
+    return Array.from(map.values());
+  }, [enrichedMessages]);
+
+  const visibleMessages = useMemo(() => {
+    if (brandFilter === 'all') return enrichedMessages;
+    const filtered = enrichedMessages.filter((item) => item.brand.id === brandFilter);
+    return filtered.length > 0 ? filtered : enrichedMessages;
+  }, [enrichedMessages, brandFilter]);
 
   const dailyRemaining = Math.max(0, dailyGenerateLimit - dailyGenerateUsed);
 
@@ -591,68 +659,150 @@ export function HomeEmailTab({
                 Loading email...
               </div>
             ) : (
-              <div className="mt-4 space-y-4">
-                <div>
-                  <h2 className="font-display text-lg font-bold text-[#1A160D] dark:text-[#FAF6EC]">
-                    {selectedMessage.subject}
-                  </h2>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[#6E6552] dark:text-[#A89F8C]">
-                    <span className="font-semibold text-[#1A160D] dark:text-[#FAF6EC]">
-                      {selectedMessage.fromName}
-                    </span>
-                    {selectedMessage.fromAddress && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono">{selectedMessage.fromAddress}</span>
-                      </>
-                    )}
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">
-                      {formatRelativeTime(selectedMessage.createdAt)}
-                    </span>
-                  </div>
-                </div>
+              (() => {
+                const detailCleanText = cleanReadableMessageText(selectedMessage.text);
+                const detailBrand = detectMessageBrand({
+                  senderName: selectedMessage.fromName,
+                  senderAddress: selectedMessage.fromAddress,
+                  subject: selectedMessage.subject,
+                  text: detailCleanText,
+                });
+                const detailCategory = detectMessageCategory({
+                  subject: selectedMessage.subject,
+                  text: detailCleanText,
+                  otp: selectedMessage.otp,
+                });
+                const hasRichHtml =
+                  Boolean(selectedMessage.html) &&
+                  /<[a-z][\s\S]*>/i.test(selectedMessage.html);
+                const showFormatted = hasRichHtml && emailViewMode === 'formatted';
+                const sanitizedSrcDoc = showFormatted
+                  ? sanitizeEmailHtmlForIframe(selectedMessage.html, isDarkTheme)
+                  : '';
 
-                {selectedMessage.otp && (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#D4AF37]/40 bg-[#D4AF37]/15 p-4">
-                    <div>
-                      <p className="text-xs font-bold text-[#8A6208] dark:text-[#F5D77A]">
-                        Verification Code
-                      </p>
-                      <p className="mt-0.5 font-mono text-2xl font-extrabold tracking-widest text-[#1A160D] dark:text-[#FAF6EC]">
-                        {selectedMessage.otp}
-                      </p>
+                return (
+                  <div className="mt-4 space-y-4">
+                    <div className="flex items-start gap-3">
+                      <AppLogo id={detailBrand.id} name={detailBrand.name} size="lg" />
+                      <div className="min-w-0 flex-1">
+                        <h2 className="font-display text-lg font-bold text-[#1A160D] dark:text-[#FAF6EC]">
+                          {selectedMessage.subject}
+                        </h2>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#6E6552] dark:text-[#A89F8C]">
+                          <span className="font-semibold text-[#1A160D] dark:text-[#FAF6EC]">
+                            {detailBrand.viaName
+                              ? `${detailBrand.name} via ${detailBrand.viaName}`
+                              : selectedMessage.fromName || detailBrand.name}
+                          </span>
+                          {selectedMessage.fromAddress && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono break-all">{selectedMessage.fromAddress}</span>
+                            </>
+                          )}
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-[#8A6208] dark:text-[#F5D77A]">
+                            {detailCategory.label}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="tabular-nums">
+                            {formatRelativeTime(selectedMessage.createdAt)}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleCopy(
-                          `detail-${selectedMessage.id}`,
-                          selectedMessage.otp!,
-                          `Code ${selectedMessage.otp} copied`,
-                          selectedMessage.fromName
-                        )
-                      }
-                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2 text-sm font-bold text-[#0A0906] hover:bg-[#E5C150]"
-                    >
-                      {copiedKey === `detail-${selectedMessage.id}` ? (
-                        <>
-                          <Check className="h-4 w-4" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-4 w-4" />
-                          <span>Copy Code</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                )}
 
-                <div className="rounded-xl border border-[#D4AF37]/20 bg-[#FAF7F0] p-4 text-sm leading-relaxed text-[#2C261A] whitespace-pre-wrap break-words dark:bg-[#0B0A07] dark:text-[#EAE2CF]">
-                  {selectedMessage.text || 'Empty message body'}
-                </div>
+                    {selectedMessage.otp && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#D4AF37]/40 bg-[#D4AF37]/15 p-4">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <AppLogo id={detailBrand.id} name={detailBrand.name} size="md" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-[#8A6208] dark:text-[#F5D77A]">
+                              {detailBrand.name} Verification Code
+                            </p>
+                            <p className="mt-0.5 font-mono text-2xl font-extrabold tracking-widest text-[#1A160D] dark:text-[#FAF6EC] tabular-nums">
+                              {selectedMessage.otp}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopy(
+                              `detail-${selectedMessage.id}`,
+                              selectedMessage.otp!,
+                              `Code ${selectedMessage.otp} copied`,
+                              detailBrand.name
+                            )
+                          }
+                          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2 text-sm font-bold text-[#0A0906] hover:bg-[#E5C150] cursor-pointer"
+                        >
+                          {copiedKey === `detail-${selectedMessage.id}` ? (
+                            <>
+                              <Check className="h-4 w-4" />
+                              <span>Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-4 w-4" />
+                              <span>Copy Code</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+
+                    {hasRichHtml && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#6E6552] dark:text-[#A89F8C]">
+                          Message view
+                        </span>
+                        <div className="inline-flex items-center gap-1 rounded-lg border border-[#D4AF37]/25 bg-[#FAF7F0] p-0.5 dark:bg-[#0B0A07]">
+                          <button
+                            type="button"
+                            onClick={() => setEmailViewMode('formatted')}
+                            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              emailViewMode === 'formatted'
+                                ? 'bg-[#D4AF37] text-[#0A0906]'
+                                : 'text-[#6E6552] hover:text-[#1A160D] dark:text-[#A89F8C] dark:hover:text-[#FAF6EC]'
+                            }`}
+                          >
+                            <LayoutTemplate className="h-3.5 w-3.5" />
+                            <span>Formatted</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEmailViewMode('text')}
+                            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              emailViewMode === 'text'
+                                ? 'bg-[#D4AF37] text-[#0A0906]'
+                                : 'text-[#6E6552] hover:text-[#1A160D] dark:text-[#A89F8C] dark:hover:text-[#FAF6EC]'
+                            }`}
+                          >
+                            <FileText className="h-3.5 w-3.5" />
+                            <span>Plain Text</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {showFormatted ? (
+                      <iframe
+                        title={selectedMessage.subject || 'Email message'}
+                        sandbox="allow-popups allow-popups-to-escape-sandbox"
+                        referrerPolicy="no-referrer"
+                        srcDoc={sanitizedSrcDoc}
+                        className="w-full min-h-[340px] h-[440px] rounded-xl border border-[#D4AF37]/20 bg-white dark:bg-[#0B0A07]"
+                      />
+                    ) : (
+                      <div className="rounded-xl border border-[#D4AF37]/20 bg-[#FAF7F0] p-4 text-sm leading-relaxed text-[#2C261A] whitespace-pre-wrap break-words dark:bg-[#0B0A07] dark:text-[#EAE2CF]">
+                        {detailCleanText || 'Empty message body'}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
+            )}
 
                 {onSendEmail && composeOpen && activeEmail && (
                   <form
@@ -726,8 +876,6 @@ export function HomeEmailTab({
                     </div>
                   </form>
                 )}
-              </div>
-            )}
           </div>
         ) : (
           <div>
@@ -825,6 +973,38 @@ export function HomeEmailTab({
               </div>
             )}
 
+            {brandFilterOptions.length > 1 && (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setBrandFilter('all')}
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    brandFilter === 'all'
+                      ? 'bg-[#D4AF37] text-[#0A0906]'
+                      : 'border border-[#D4AF37]/25 bg-[#FAF7F0] text-[#4F4736] hover:bg-[#D4AF37]/10 dark:bg-[#0B0A07] dark:text-[#D5CCB8]'
+                  }`}
+                >
+                  <span>All ({messages.length})</span>
+                </button>
+                {brandFilterOptions.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setBrandFilter(opt.id)}
+                    className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      brandFilter === opt.id
+                        ? 'bg-[#D4AF37] text-[#0A0906]'
+                        : 'border border-[#D4AF37]/25 bg-[#FAF7F0] text-[#4F4736] hover:bg-[#D4AF37]/10 dark:bg-[#0B0A07] dark:text-[#D5CCB8]'
+                    }`}
+                  >
+                    <AppLogo id={opt.id} name={opt.name} size="sm" />
+                    <span>{opt.name}</span>
+                    <span className="opacity-70 tabular-nums">({opt.count})</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="mt-4 space-y-2.5">
               {loadingMessages && messages.length === 0 && isOnline ? (
                 <div className="space-y-2.5">
@@ -845,49 +1025,75 @@ export function HomeEmailTab({
                 <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#D4AF37]/30 py-12 text-center px-4">
                   <Inbox className="h-8 w-8 text-[#D4AF37]" />
                   <p className="mt-3 text-sm font-bold text-[#1A160D] dark:text-[#FAF6EC]">
-                    Waiting for incoming emails & codes
+                    Waiting for incoming emails &amp; messages
                   </p>
                   <p className="mt-1 max-w-sm text-xs text-[#6E6552] dark:text-[#A89F8C]">
-                    Copy your email address above and use it on any site or app. Incoming verification codes will appear here with a copy icon.
+                    Copy your email address above and use it on any site or app. Incoming codes, follower notifications, and messages appear here with their app logo automatically.
                   </p>
                 </div>
               ) : (
-                messages.map((msg) => (
+                visibleMessages.map(({ msg, cleanIntro, brand, category }) => (
                   <div
                     key={msg.id}
-                    className="rounded-xl border border-[#D4AF37]/20 bg-[#FAF7F0]/70 p-4 transition-colors hover:border-[#D4AF37]/45 dark:bg-[#0B0A07]"
+                    className={`rounded-xl border p-4 transition-colors hover:border-[#D4AF37]/50 ${
+                      !msg.seen
+                        ? 'border-[#D4AF37]/40 bg-[#FAF7F0] dark:bg-[#100E09]'
+                        : 'border-[#D4AF37]/20 bg-[#FAF7F0]/70 dark:bg-[#0B0A07]'
+                    }`}
                   >
                     <button
                       type="button"
                       onClick={() => onOpenMessage(msg.id)}
-                      className="w-full text-left"
+                      className="flex w-full items-start gap-3 text-left cursor-pointer"
                     >
-                      <div className="flex items-center justify-between gap-2 text-xs text-[#6E6552] dark:text-[#A89F8C]">
-                        <span className="font-bold text-[#8A6208] truncate dark:text-[#F5D77A]">
-                          {msg.fromName}
-                        </span>
-                        <span className="tabular-nums shrink-0">
-                          {formatRelativeTime(msg.createdAt)}
-                        </span>
+                      <div className="mt-0.5 shrink-0">
+                        <AppLogo id={brand.id} name={brand.name} size="lg" />
                       </div>
-                      <p className="mt-1 text-sm font-bold text-[#1A160D] truncate dark:text-[#FAF6EC]">
-                        {msg.subject}
-                      </p>
-                      {msg.intro && (
-                        <p className="mt-1 text-xs text-[#6E6552] line-clamp-2 dark:text-[#A89F8C]">
-                          {msg.intro}
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E6552] dark:text-[#A89F8C]">
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="font-bold text-[#8A6208] truncate dark:text-[#F5D77A]">
+                              {brand.viaName
+                                ? `${brand.name} via ${brand.viaName}`
+                                : msg.fromName || brand.name}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-medium text-[#4F4736] dark:text-[#D5CCB8]">
+                              {category.label}
+                            </span>
+                            {!msg.seen && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-bold text-[#D4AF37]">Unread</span>
+                              </>
+                            )}
+                          </div>
+                          <span className="tabular-nums shrink-0">
+                            {formatRelativeTime(msg.createdAt)}
+                          </span>
+                        </div>
+
+                        <p className="mt-1 text-sm font-bold text-[#1A160D] line-clamp-1 dark:text-[#FAF6EC]">
+                          {msg.subject}
                         </p>
-                      )}
+
+                        {cleanIntro && (
+                          <p className="mt-1 text-xs leading-relaxed text-[#4F4736] line-clamp-3 dark:text-[#C5BCA8]">
+                            {cleanIntro}
+                          </p>
+                        )}
+                      </div>
                     </button>
 
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <div className="mt-3 flex flex-wrap items-center gap-2 pl-11">
                       {msg.otp && (
                         <button
                           type="button"
                           onClick={() =>
-                            handleCopy(msg.id, msg.otp!, `Code ${msg.otp} copied`, msg.fromName)
+                            handleCopy(msg.id, msg.otp!, `Code ${msg.otp} copied`, brand.name)
                           }
-                          className="inline-flex min-h-[38px] items-center gap-2 rounded-lg bg-[#D4AF37] px-3.5 py-1 font-mono text-sm font-extrabold tracking-widest text-[#0A0906] hover:bg-[#E5C150]"
+                          className="inline-flex min-h-[38px] items-center gap-2 rounded-lg bg-[#D4AF37] px-3.5 py-1 font-mono text-sm font-extrabold tracking-widest text-[#0A0906] hover:bg-[#E5C150] cursor-pointer tabular-nums"
                         >
                           <span>{msg.otp}</span>
                           {copiedKey === msg.id ? (
@@ -900,15 +1106,23 @@ export function HomeEmailTab({
 
                       <button
                         type="button"
+                        onClick={() => onOpenMessage(msg.id)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#D4AF37]/30 px-3 py-1 text-xs font-bold text-[#8A6208] hover:bg-[#D4AF37]/10 cursor-pointer dark:text-[#F5D77A]"
+                      >
+                        <span>Read Message</span>
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() =>
                           handleCopy(
                             `subj-${msg.id}`,
-                            msg.otp || `${msg.subject}\n${msg.intro}`,
-                            'Email content copied'
+                            msg.otp || `${msg.subject}\n${cleanIntro}`,
+                            'Message content copied'
                           )
                         }
                         aria-label="Copy email text"
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#D4AF37]/30 px-3 py-1 text-xs font-bold text-[#4F4736] hover:bg-[#D4AF37]/10 dark:text-[#D5CCB8]"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#D4AF37]/30 px-3 py-1 text-xs font-bold text-[#4F4736] hover:bg-[#D4AF37]/10 cursor-pointer dark:text-[#D5CCB8]"
                       >
                         {copiedKey === `subj-${msg.id}` ? (
                           <Check className="h-3.5 w-3.5 text-[#D4AF37]" />

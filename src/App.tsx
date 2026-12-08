@@ -83,6 +83,7 @@ import {
   type CustomBackgroundState,
 } from './utils/customBackgroundStorage';
 import { CUSTOM_EMAIL_DOMAIN } from './utils/directEmailFallback';
+import { cleanReadableMessageText, detectMessageBrand } from './utils/detectMessageBrand';
 import { isDeviceOffline, isOfflineNetworkError } from './utils/network';
 import {
   ensureSupabaseClient,
@@ -106,7 +107,6 @@ const STORAGE_KEYS = {
   walletUserId: 'veribox_wallet_user_id_v2',
   creditedRefs: 'veribox_credited_refs_v2',
   pendingRef: 'veribox_pending_paystack_ref',
-  pendingCryptoRef: 'veribox_pending_crypto_ref',
   pendingWallpaperRef: 'veribox_pending_wallpaper_ref',
   pendingBadgeRef: 'veribox_pending_badge_ref',
   wallpaperSubCache: 'veribox_wallpaper_sub_v1',
@@ -2802,56 +2802,6 @@ export default function App() {
     [walletUserId, getAuthAccessToken, showToast, fetchUserTransfers]
   );
 
-  const verifyCryptoReference = useCallback(
-    async (reference: string, npPaymentId?: string | null) => {
-      if (!reference) return;
-      try {
-        const sbToken = await getAuthAccessToken();
-        const headers: Record<string, string> = {};
-        if (sbToken) {
-          headers.Authorization = `Bearer ${sbToken}`;
-        }
-        const query = npPaymentId ? `?NP_id=${encodeURIComponent(npPaymentId)}` : '';
-        const res = await fetch(
-          `/api/wallet/crypto/verify/${encodeURIComponent(reference)}${query}`,
-          { headers, cache: 'no-store' }
-        );
-        const data = await parseJsonResponse<{
-          success?: boolean;
-          pending?: boolean;
-          amount?: number;
-          balance?: number | null;
-          supabasePersisted?: boolean;
-          message?: string;
-        }>(res);
-        if (res.ok && data.success) {
-          try {
-            localStorage.removeItem(STORAGE_KEYS.pendingCryptoRef);
-          } catch {
-            // Non-blocking
-          }
-          const isNewForClient = markReferenceCredited(reference);
-          if (typeof data.balance === 'number' && (data.supabasePersisted || data.balance > 0)) {
-            setWalletBalance(data.balance);
-          } else if (isNewForClient && data.amount) {
-            setWalletBalance((prev) => prev + data.amount!);
-          }
-          if (isNewForClient && data.amount) {
-            showToast(
-              `Crypto deposit confirmed! ₦${data.amount.toLocaleString()} credited to wallet`
-            );
-          }
-          void fetchUserTransfers();
-        } else if (res.ok && data.pending && data.message) {
-          showToast(data.message);
-        }
-      } catch {
-        // Retry on next focus if transient
-      }
-    },
-    [getAuthAccessToken, showToast, fetchUserTransfers]
-  );
-
   const applyWallpaperSubPayload = useCallback(
     (nextState: WallpaperSubscriptionState | null) => {
       if (!nextState) return;
@@ -3216,19 +3166,8 @@ export default function App() {
     const urlReference = params.get('reference') || params.get('trxref');
     const isWallpaperVerify = params.get('wallpaper_verify') === '1';
     const isBadgeVerify = params.get('badge_verify') === '1';
-    const isCryptoVerify = params.get('crypto_verify') === '1';
-    const urlCryptoRef = params.get('crypto_ref');
-    const urlNpId = params.get('NP_id');
 
-    if (urlCryptoRef && isCryptoVerify) {
-      void verifyCryptoReference(urlCryptoRef, urlNpId).finally(() => {
-        const clean = new URL(window.location.href);
-        clean.searchParams.delete('crypto_verify');
-        clean.searchParams.delete('crypto_ref');
-        clean.searchParams.delete('NP_id');
-        window.history.replaceState({}, document.title, `${clean.pathname}${clean.search}`);
-      });
-    } else if (urlReference && isBadgeVerify) {
+    if (urlReference && isBadgeVerify) {
       void verifyBadgeReference(urlReference).finally(() => {
         const clean = new URL(window.location.href);
         clean.searchParams.delete('badge_verify');
@@ -3254,10 +3193,6 @@ export default function App() {
       });
     } else {
       try {
-        const pendingCryptoRef = localStorage.getItem(STORAGE_KEYS.pendingCryptoRef);
-        if (pendingCryptoRef) {
-          void verifyCryptoReference(pendingCryptoRef);
-        }
         const pendingBadgeRef = localStorage.getItem(STORAGE_KEYS.pendingBadgeRef);
         if (pendingBadgeRef) {
           void verifyBadgeReference(pendingBadgeRef);
@@ -3281,10 +3216,6 @@ export default function App() {
       void syncWallpaperSubscription();
       void syncBadgeSubscription();
       try {
-        const pendingCryptoRef = localStorage.getItem(STORAGE_KEYS.pendingCryptoRef);
-        if (pendingCryptoRef) {
-          void verifyCryptoReference(pendingCryptoRef);
-        }
         const pendingBadgeRef = localStorage.getItem(STORAGE_KEYS.pendingBadgeRef);
         if (pendingBadgeRef) {
           void verifyBadgeReference(pendingBadgeRef);
@@ -3308,7 +3239,6 @@ export default function App() {
     isOnline,
     authHydrated,
     verifyDepositReference,
-    verifyCryptoReference,
     verifyWallpaperReference,
     verifyBadgeReference,
     syncServerWalletBalance,
@@ -3545,20 +3475,33 @@ export default function App() {
           : latestSms?.text?.match(/\b(\d{4,8})\b/)?.[1] || null;
         const serviceLabel = existing?.serviceName || updated.serviceName || 'Verification';
         const phoneLabel = existing?.phone || updated.phone || String(updated.id);
+        const smsBrand = detectMessageBrand({
+          senderName: latestSms?.sender,
+          text: latestSms?.text,
+          serviceId: existing?.service || updated.service,
+          serviceName: serviceLabel,
+        });
+        const cleanSmsSnippet = cleanReadableMessageText(latestSms?.text).slice(0, 140);
         const chargedLabel =
           serverBalances?.chargedAmount && serverBalances.chargedAmount > 0
             ? ` · ₦${serverBalances.chargedAmount.toLocaleString()} deducted`
             : orderPrice > 0 && !wasChargedBefore
               ? ` · ₦${orderPrice.toLocaleString()} deducted`
               : '';
-        showToast(`Verification code received!${chargedLabel}`);
+        showToast(`${smsBrand.name} code received!${chargedLabel}`);
         pushRealtimeNotification({
           id: `sms-${updated.id}`,
           kind: 'sms',
-          title: `${serviceLabel} Code Received`,
-          body: smsCode
-            ? `Code ${smsCode} arrived on ${phoneLabel}${chargedLabel}`
-            : `New SMS arrived on ${phoneLabel}${chargedLabel}`,
+          brandId: smsBrand.id,
+          brandName: smsBrand.name,
+          title: smsBrand.viaName
+            ? `${smsBrand.name} via ${smsBrand.viaName}`
+            : `${smsBrand.name} SMS Received`,
+          body: cleanSmsSnippet
+            ? `${cleanSmsSnippet}${chargedLabel}`
+            : smsCode
+              ? `Code ${smsCode} arrived on ${phoneLabel}${chargedLabel}`
+              : `New SMS arrived on ${phoneLabel}${chargedLabel}`,
           code: smsCode,
           actionLabel: 'Open Number',
           targetTab: 'numbers',
@@ -4229,20 +4172,28 @@ export default function App() {
         const newlyArrived = nextMessages.filter((m) => !knownEmailMsgIdsRef.current.has(m.id));
         if (newlyArrived.length > 0) {
           const newest = newlyArrived[0];
+          const emailBrand = detectMessageBrand({
+            senderName: newest.fromName,
+            senderAddress: newest.fromAddress,
+            subject: newest.subject,
+            text: newest.intro,
+          });
           showToast(
             newest.otp
-              ? `New email from ${newest.fromName} · Code ${newest.otp}`
-              : `New email: ${newest.subject}`
+              ? `New ${emailBrand.name} email · Code ${newest.otp}`
+              : `New ${emailBrand.name} email: ${newest.subject}`
           );
           if (!notifiedEmailAlertIdsRef.current.has(newest.id)) {
             notifiedEmailAlertIdsRef.current.add(newest.id);
             pushRealtimeNotification({
               id: `email-${newest.id}`,
               kind: 'email',
+              brandId: emailBrand.id,
+              brandName: emailBrand.name,
               title: newest.otp
-                ? `Email Code from ${newest.fromName}`
-                : `New Email from ${newest.fromName}`,
-              body: newest.subject || `Received at ${address}`,
+                ? `${emailBrand.name} Code`
+                : `New ${emailBrand.name} Email`,
+              body: newest.subject || cleanReadableMessageText(newest.intro) || `Received at ${address}`,
               code: newest.otp || null,
               actionLabel: 'Open Inbox',
               targetTab: 'home',
@@ -4715,12 +4666,16 @@ export default function App() {
             const rowId = String(row.id);
             if (rowId.startsWith('att_')) return;
 
+            const rawBodyText = String(row.body_text || '').trim();
+            const rawBodyHtml = String(row.body_html || '').trim();
+            const fallbackBodyText = rawBodyText || cleanReadableMessageText(rawBodyHtml.replace(/<[^>]+>/g, ' '));
+
             const incomingMsg: EmailMessageSummary = {
               id: rowId,
               fromName: String(row.from_name || row.from_address || 'Unknown sender'),
               fromAddress: String(row.from_address || ''),
               subject: String(row.subject || '(No subject)'),
-              intro: String(row.body_text || '').slice(0, 180),
+              intro: cleanReadableMessageText(fallbackBodyText).slice(0, 220),
               seen: Boolean(row.seen),
               createdAt: String(row.created_at || new Date().toISOString()),
               otp: row.otp ? String(row.otp) : null,

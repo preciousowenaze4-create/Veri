@@ -34,6 +34,11 @@ import type {
   PrivateNumberOrder,
 } from '../types';
 import { formatRelativeTime } from '../utils/clipboard';
+import {
+  cleanReadableMessageText,
+  detectMessageBrand,
+  detectMessageCategory,
+} from '../utils/detectMessageBrand';
 import { AppLogo } from './AppLogo';
 import { CountryFlag } from './CountryFlag';
 
@@ -1506,40 +1511,74 @@ export function SmsTab({
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {selectedOrder.sms.map((msg) => (
-                      <article
-                        key={msg.id}
-                        className="rounded-2xl border border-[#D4AF37]/25 bg-[#FAF7F0] p-4 dark:bg-[#0B0A07]"
-                      >
-                        <div className="flex items-center justify-between gap-2 text-xs text-[#6E6552] dark:text-[#A89F8C]">
-                          <span className="font-bold text-[#8A6208] dark:text-[#F5D77A]">
-                            {msg.sender}
-                          </span>
-                          <span className="tabular-nums">{formatRelativeTime(msg.receivedAt)}</span>
-                        </div>
-                        <p className="mt-1.5 text-sm text-[#1A160D] break-words dark:text-[#EAE2CF]">
-                          {msg.text}
-                        </p>
-                        {msg.otp && (
-                          <div className="mt-3">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopy(msg.id, msg.otp!, `Code ${msg.otp} copied`, msg.sender)
-                              }
-                              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2 font-mono text-base font-extrabold tracking-widest text-[#0A0906] hover:bg-[#E5C150]"
-                            >
-                              <span>{msg.otp}</span>
-                              {copiedKey === msg.id ? (
-                                <Check className="h-4 w-4" />
-                              ) : (
-                                <Copy className="h-4 w-4 opacity-80" />
+                    {selectedOrder.sms.map((msg) => {
+                      const cleanSmsText = cleanReadableMessageText(msg.text);
+                      const smsBrand = detectMessageBrand({
+                        senderName: msg.sender,
+                        text: cleanSmsText,
+                        serviceId: selectedOrder.service,
+                        serviceName: selectedOrder.serviceName,
+                      });
+                      const smsCategory = detectMessageCategory({
+                        text: cleanSmsText,
+                        otp: msg.otp,
+                      });
+
+                      return (
+                        <article
+                          key={msg.id}
+                          className="rounded-2xl border border-[#D4AF37]/25 bg-[#FAF7F0] p-4 dark:bg-[#0B0A07]"
+                        >
+                          <div className="flex items-start gap-3">
+                            <AppLogo id={smsBrand.id} name={smsBrand.name} size="lg" />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E6552] dark:text-[#A89F8C]">
+                                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <span className="font-bold text-[#8A6208] dark:text-[#F5D77A]">
+                                    {smsBrand.viaName
+                                      ? `${smsBrand.name} via ${smsBrand.viaName}`
+                                      : msg.sender || smsBrand.name}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-medium text-[#4F4736] dark:text-[#D5CCB8]">
+                                    {smsCategory.label}
+                                  </span>
+                                </div>
+                                <span className="tabular-nums shrink-0">
+                                  {formatRelativeTime(msg.receivedAt)}
+                                </span>
+                              </div>
+                              <p className="mt-1.5 text-sm leading-relaxed text-[#1A160D] whitespace-pre-wrap break-words dark:text-[#EAE2CF]">
+                                {cleanSmsText}
+                              </p>
+                              {msg.otp && (
+                                <div className="mt-3">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleCopy(
+                                        msg.id,
+                                        msg.otp!,
+                                        `Code ${msg.otp} copied`,
+                                        smsBrand.name
+                                      )
+                                    }
+                                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2 font-mono text-base font-extrabold tracking-widest text-[#0A0906] hover:bg-[#E5C150] cursor-pointer tabular-nums"
+                                  >
+                                    <span>{msg.otp}</span>
+                                    {copiedKey === msg.id ? (
+                                      <Check className="h-4 w-4" />
+                                    ) : (
+                                      <Copy className="h-4 w-4 opacity-80" />
+                                    )}
+                                  </button>
+                                </div>
                               )}
-                            </button>
+                            </div>
                           </div>
-                        )}
-                      </article>
-                    ))}
+                        </article>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1583,42 +1622,52 @@ export function SmsTab({
               </div>
             ) : (
               numberHistory.map((item) => {
+                const latestSms = item.sms[item.sms.length - 1] || item.sms[0] || null;
                 const latestOtp = item.sms.find((m) => m.otp)?.otp;
+                const histBrand = detectMessageBrand({
+                  senderName: latestSms?.sender,
+                  text: latestSms?.text,
+                  serviceId: item.service,
+                  serviceName: item.serviceName,
+                });
+                const cleanLatestSms = cleanReadableMessageText(latestSms?.text);
                 return (
                   <article
                     key={item.id}
                     className="rounded-2xl border border-[#D4AF37]/20 bg-[#FAF7F0]/70 p-4 dark:bg-[#0B0A07]"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2 text-xs text-[#6E6552] dark:text-[#A89F8C]">
-                          <AppLogo id={item.service} name={item.serviceName} size="sm" />
+                          <AppLogo id={histBrand.id} name={histBrand.name} size="sm" />
                           <CountryFlag code={item.countryCode || 'GB'} className="h-4 w-6" />
                           <span className="font-bold text-[#8A6208] dark:text-[#F5D77A]">
                             {item.serviceName}
                           </span>
                           <span aria-hidden="true">·</span>
                           <span>{item.country}</span>
-                          <span className="rounded bg-[#D4AF37]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#8A6208] dark:text-[#F5D77A]">
+                          <span aria-hidden="true">·</span>
+                          <span className="font-semibold text-[#8A6208] dark:text-[#F5D77A]">
                             {getProviderLabel(item.provider)}
                           </span>
                           {item.price ? (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="font-mono font-bold text-[#8A6208] dark:text-[#F5D77A]">
+                              <span className="font-mono font-bold text-[#8A6208] dark:text-[#F5D77A] tabular-nums">
                                 {formatPrice(item.price, item.currency)}
                               </span>
                             </>
                           ) : null}
                           <span aria-hidden="true">·</span>
                           <span className="tabular-nums">{formatRelativeTime(item.createdAt)}</span>
+                          <span aria-hidden="true">·</span>
                           <span
-                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                            className={`font-bold ${
                               item.charged || item.sms.length > 0
-                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                ? 'text-emerald-700 dark:text-emerald-300'
                                 : ['CANCELED', 'TIMEOUT', 'BANNED'].includes(item.status)
-                                  ? 'bg-[#D4AF37]/10 text-[#6E6552] dark:text-[#A89F8C]'
-                                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  ? 'text-[#6E6552] dark:text-[#A89F8C]'
+                                  : 'text-amber-700 dark:text-amber-300'
                             }`}
                           >
                             {item.charged || item.sms.length > 0
@@ -1633,8 +1682,14 @@ export function SmsTab({
                           {item.phone}
                         </p>
 
+                        {cleanLatestSms && (
+                          <p className="mt-1 text-xs leading-relaxed text-[#4F4736] line-clamp-2 dark:text-[#C5BCA8]">
+                            {cleanLatestSms}
+                          </p>
+                        )}
+
                         {latestOtp && (
-                          <p className="mt-1 text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                          <p className="mt-1 text-xs font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
                             Code received: <span className="font-mono">{latestOtp}</span>
                           </p>
                         )}

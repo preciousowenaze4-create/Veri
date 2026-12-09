@@ -4214,6 +4214,305 @@ export function createApiApp() {
     };
   }
 
+  // Paid Custom Email Creator Pass Store ($8 Monthly -> $15 2 Months -> $35 Yearly -> $54 3 Years)
+  type ServerEmailCreatorBillingPeriod = 'monthly' | '2months' | 'yearly' | '3years';
+  type ServerEmailCreatorBonusChoice = 'bonus_time' | 'priority_otp';
+
+  interface ServerEmailCreatorPlanQuote {
+    billingPeriod: ServerEmailCreatorBillingPeriod;
+    periodLabel: string;
+    periodShortLabel: string;
+    bonusChoice: ServerEmailCreatorBonusChoice;
+    baseMonths: number;
+    durationDays: number;
+    bonusDays: number;
+    totalDays: number;
+    amountUsd: number;
+    originalAmountUsd: number;
+    amountNgn: number;
+    originalAmountNgn: number;
+    usdToNgn: number;
+    discountPercent: number;
+    perMonthUsd: number;
+    perMonthNgn: number;
+  }
+
+  interface ServerEmailCreatorSubscription {
+    userId: string;
+    email: string | null;
+    billingPeriod: ServerEmailCreatorBillingPeriod;
+    bonusChoice: ServerEmailCreatorBonusChoice;
+    amountUsd: number;
+    amountNgn: number;
+    startedAt: string;
+    expiresAt: string;
+    durationDays: number;
+    bonusDays: number;
+    paymentMethod: 'wallet' | 'paystack';
+    reference: string;
+    updatedAt: string;
+  }
+
+  const emailCreatorSubscriptionsMap = new Map<string, ServerEmailCreatorSubscription>();
+  const processedEmailPassRefs = new Set<string>();
+
+  function loadInitialEmailCreatorSubscriptions(): void {
+    try {
+      const cfgPath = path.join(getMediaStorageDir(), 'email-creator-subscriptions.json');
+      if (!fs.existsSync(cfgPath)) return;
+      const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Record<
+        string,
+        ServerEmailCreatorSubscription
+      >;
+      if (!raw || typeof raw !== 'object') return;
+      for (const [uid, record] of Object.entries(raw)) {
+        if (uid && record && record.expiresAt) {
+          emailCreatorSubscriptionsMap.set(uid, record);
+          if (record.reference) processedEmailPassRefs.add(record.reference);
+        }
+      }
+    } catch {
+      // ignore corrupt/non-existent local store
+    }
+  }
+  loadInitialEmailCreatorSubscriptions();
+
+  function getEmailCreatorPlanQuote(
+    rawBillingPeriod: unknown,
+    rawBonusChoice: unknown,
+    usdToNgnRate: number
+  ): ServerEmailCreatorPlanQuote {
+    const billingPeriod: ServerEmailCreatorBillingPeriod =
+      rawBillingPeriod === '2months' ||
+      rawBillingPeriod === 'yearly' ||
+      rawBillingPeriod === '3years'
+        ? rawBillingPeriod
+        : 'monthly';
+    const bonusChoice: ServerEmailCreatorBonusChoice =
+      rawBonusChoice === 'priority_otp' ? 'priority_otp' : 'bonus_time';
+
+    const periodMeta: Record<
+      ServerEmailCreatorBillingPeriod,
+      {
+        label: string;
+        shortLabel: string;
+        months: number;
+        days: number;
+        bonusDays: number;
+        amountUsd: number;
+        originalAmountUsd: number;
+      }
+    > = {
+      monthly: {
+        label: 'Monthly',
+        shortLabel: '1 month',
+        months: 1,
+        days: 30,
+        bonusDays: 5,
+        amountUsd: 8,
+        originalAmountUsd: 16,
+      },
+      '2months': {
+        label: '2 Months',
+        shortLabel: '2 months',
+        months: 2,
+        days: 60,
+        bonusDays: 10,
+        amountUsd: 15,
+        originalAmountUsd: 32,
+      },
+      yearly: {
+        label: 'Yearly',
+        shortLabel: '1 year',
+        months: 12,
+        days: 365,
+        bonusDays: 45,
+        amountUsd: 35,
+        originalAmountUsd: 96,
+      },
+      '3years': {
+        label: '3 Years',
+        shortLabel: '3 years',
+        months: 36,
+        days: 1095,
+        bonusDays: 90,
+        amountUsd: 54,
+        originalAmountUsd: 288,
+      },
+    };
+
+    const meta = periodMeta[billingPeriod];
+    const safeRate = Number.isFinite(usdToNgnRate) && usdToNgnRate > 100 ? usdToNgnRate : 1600;
+    const bonusDays = bonusChoice === 'bonus_time' ? meta.bonusDays : 0;
+    const totalDays = meta.days + bonusDays;
+    const amountNgn = Math.max(100, Math.round((meta.amountUsd * safeRate) / 100) * 100);
+    const originalAmountNgn = Math.max(
+      amountNgn + 100,
+      Math.round((meta.originalAmountUsd * safeRate) / 100) * 100
+    );
+    const discountPercent = Math.max(
+      10,
+      Math.round(((meta.originalAmountUsd - meta.amountUsd) / meta.originalAmountUsd) * 100)
+    );
+    const effectiveMonths = Math.max(1, meta.months + bonusDays / 30);
+    const perMonthUsd = Math.round((meta.amountUsd / effectiveMonths) * 100) / 100;
+    const perMonthNgn = Math.max(100, Math.round(amountNgn / effectiveMonths));
+
+    return {
+      billingPeriod,
+      periodLabel: meta.label,
+      periodShortLabel: meta.shortLabel,
+      bonusChoice,
+      baseMonths: meta.months,
+      durationDays: meta.days,
+      bonusDays,
+      totalDays,
+      amountUsd: meta.amountUsd,
+      originalAmountUsd: meta.originalAmountUsd,
+      amountNgn,
+      originalAmountNgn,
+      usdToNgn: Math.round(safeRate),
+      discountPercent,
+      perMonthUsd,
+      perMonthNgn,
+    };
+  }
+
+  function getAllEmailCreatorPlanQuotes(usdToNgnRate: number): ServerEmailCreatorPlanQuote[] {
+    const periods: ServerEmailCreatorBillingPeriod[] = ['monthly', '2months', 'yearly', '3years'];
+    const bonuses: ServerEmailCreatorBonusChoice[] = ['bonus_time', 'priority_otp'];
+    const list: ServerEmailCreatorPlanQuote[] = [];
+    for (const p of periods) {
+      for (const b of bonuses) {
+        list.push(getEmailCreatorPlanQuote(p, b, usdToNgnRate));
+      }
+    }
+    return list;
+  }
+
+  async function persistEmailCreatorSubscription(
+    sub: ServerEmailCreatorSubscription
+  ): Promise<void> {
+    emailCreatorSubscriptionsMap.set(sub.userId, sub);
+    if (sub.reference) processedEmailPassRefs.add(sub.reference);
+
+    try {
+      const cfgPath = path.join(getMediaStorageDir(), 'email-creator-subscriptions.json');
+      const obj = Object.fromEntries(emailCreatorSubscriptionsMap.entries());
+      fs.writeFileSync(cfgPath, JSON.stringify(obj, null, 2), 'utf8');
+    } catch {
+      // non-blocking
+    }
+
+    const sb = getSupabaseServerClient();
+    if (sb) {
+      try {
+        await withTimeoutPromise(
+          sb.from('user_moderation').upsert(
+            {
+              user_id: `email_pass:${sub.userId}`,
+              email: sub.email,
+              status: 'meta',
+              reason: JSON.stringify(sub),
+              updated_by: sub.email || sub.userId,
+              updated_at: sub.updatedAt,
+            },
+            { onConflict: 'user_id' }
+          ),
+          3000,
+          { error: null } as unknown
+        );
+      } catch {
+        // non-blocking
+      }
+    }
+  }
+
+  async function activateOrExtendEmailCreatorSubscription(params: {
+    userId: string;
+    email?: string | null;
+    billingPeriod: ServerEmailCreatorBillingPeriod;
+    bonusChoice: ServerEmailCreatorBonusChoice;
+    paymentMethod: 'wallet' | 'paystack';
+    reference: string;
+    usdToNgnRate: number;
+  }): Promise<{ alreadyProcessed: boolean; subscription: ServerEmailCreatorSubscription }> {
+    const userId = params.userId.trim();
+    const existing = emailCreatorSubscriptionsMap.get(userId) || null;
+    if (params.reference && processedEmailPassRefs.has(params.reference) && existing) {
+      return { alreadyProcessed: true, subscription: existing };
+    }
+
+    const quote = getEmailCreatorPlanQuote(
+      params.billingPeriod,
+      params.bonusChoice,
+      params.usdToNgnRate
+    );
+    const nowMs = Date.now();
+    const existingExpiresMs = existing?.expiresAt ? Date.parse(existing.expiresAt) : 0;
+    const isCurrentlyActive = Number.isFinite(existingExpiresMs) && existingExpiresMs > nowMs;
+    const baseStartMs = isCurrentlyActive ? existingExpiresMs : nowMs;
+    const totalMs = quote.totalDays * 86_400_000;
+    const nextExpiresMs = baseStartMs + totalMs;
+    const nowIso = new Date(nowMs).toISOString();
+
+    const record: ServerEmailCreatorSubscription = {
+      userId,
+      email: params.email ? params.email.trim().toLowerCase() : existing?.email ?? null,
+      billingPeriod: quote.billingPeriod,
+      bonusChoice: quote.bonusChoice,
+      amountUsd: quote.amountUsd,
+      amountNgn: quote.amountNgn,
+      startedAt: isCurrentlyActive && existing?.startedAt ? existing.startedAt : nowIso,
+      expiresAt: new Date(nextExpiresMs).toISOString(),
+      durationDays: quote.durationDays,
+      bonusDays: quote.bonusDays,
+      paymentMethod: params.paymentMethod,
+      reference: params.reference,
+      updatedAt: nowIso,
+    };
+
+    await persistEmailCreatorSubscription(record);
+    return { alreadyProcessed: false, subscription: record };
+  }
+
+  function hasActiveEmailCreatorPass(
+    userId: string | null | undefined,
+    email: string | null | undefined
+  ): boolean {
+    if (email && email.trim().toLowerCase() === OWNER_ADMIN_EMAIL) return true;
+    const cleanUid = userId ? userId.trim() : '';
+    const sub = cleanUid ? emailCreatorSubscriptionsMap.get(cleanUid) || null : null;
+    const expiresMs = sub?.expiresAt ? Date.parse(sub.expiresAt) : 0;
+    return Boolean(sub && Number.isFinite(expiresMs) && expiresMs > Date.now());
+  }
+
+  function buildEmailCreatorStatusResponse(
+    userId: string | null,
+    email: string | null,
+    usdToNgnRate: number
+  ) {
+    const serverNow = Date.now();
+    const isOwnerBypass = Boolean(
+      email && email.trim().toLowerCase() === OWNER_ADMIN_EMAIL
+    );
+    const sub = userId ? emailCreatorSubscriptionsMap.get(userId) || null : null;
+    const expiresMs = sub?.expiresAt ? Date.parse(sub.expiresAt) : 0;
+    const active = Boolean(sub && Number.isFinite(expiresMs) && expiresMs > serverNow);
+    const expired = Boolean(sub && (!Number.isFinite(expiresMs) || expiresMs <= serverNow));
+    return {
+      active,
+      expired,
+      isOwnerBypass,
+      userId,
+      subscription: sub,
+      serverNow,
+      usdToNgn: Math.round(usdToNgnRate),
+      paystackConfigured: Boolean(getPaystackSecretKey()),
+      plans: getAllEmailCreatorPlanQuotes(usdToNgnRate),
+    };
+  }
+
   // Paid Verified Account Badge Store (Blue / Gold / Red starting ₦6,000, Monthly / Yearly, Auto-Verified)
   type ServerVerifiedBadgeColor = 'blue' | 'gold' | 'red';
   type ServerBadgeBillingPeriod = 'monthly' | 'yearly';
@@ -5221,7 +5520,7 @@ export function createApiApp() {
     if (!sb) return;
     const keys: string[] = [];
     if (userId) {
-      keys.push(userId, `badge_sub:${userId}`, `wallpaper_sub:${userId}`);
+      keys.push(userId, `badge_sub:${userId}`, `wallpaper_sub:${userId}`, `email_pass:${userId}`);
     }
     const cleanEmail = email ? email.trim().toLowerCase() : '';
     if (cleanEmail && cleanEmail !== OWNER_ADMIN_EMAIL) {
@@ -5267,6 +5566,25 @@ export function createApiApp() {
                 wallpaperSubscriptionsMap.set(targetUserId, { ...parsed, userId: targetUserId });
               }
               if (parsed.reference) processedWallpaperRefs.add(parsed.reference);
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+
+        if (uid.startsWith('email_pass:') && reason) {
+          try {
+            const parsed = JSON.parse(reason) as ServerEmailCreatorSubscription;
+            const targetUserId = (parsed?.userId || uid.slice(11)).trim();
+            if (targetUserId && parsed?.expiresAt) {
+              const prev = emailCreatorSubscriptionsMap.get(targetUserId);
+              const prevUpdated = prev?.updatedAt ? Date.parse(prev.updatedAt) : 0;
+              const nextUpdated = parsed.updatedAt ? Date.parse(parsed.updatedAt) : 0;
+              if (!prev || nextUpdated >= prevUpdated) {
+                emailCreatorSubscriptionsMap.set(targetUserId, { ...parsed, userId: targetUserId });
+              }
+              if (parsed.reference) processedEmailPassRefs.add(parsed.reference);
             }
           } catch {
             // ignore
@@ -5586,6 +5904,30 @@ export function createApiApp() {
               }
               if (parsed.reference) {
                 processedWallpaperRefs.add(parsed.reference);
+              }
+            }
+          } catch {
+            // ignore
+          }
+          continue;
+        }
+
+        if (uid.startsWith('email_pass:') && reason) {
+          try {
+            const parsed = JSON.parse(reason) as ServerEmailCreatorSubscription;
+            const targetUserId = (parsed?.userId || uid.slice(11)).trim();
+            if (targetUserId && parsed?.expiresAt) {
+              const prev = emailCreatorSubscriptionsMap.get(targetUserId);
+              const prevUpdated = prev?.updatedAt ? Date.parse(prev.updatedAt) : 0;
+              const nextUpdated = parsed.updatedAt ? Date.parse(parsed.updatedAt) : 0;
+              if (!prev || nextUpdated >= prevUpdated) {
+                emailCreatorSubscriptionsMap.set(targetUserId, {
+                  ...parsed,
+                  userId: targetUserId,
+                });
+              }
+              if (parsed.reference) {
+                processedEmailPassRefs.add(parsed.reference);
               }
             }
           } catch {
@@ -7774,14 +8116,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     return normalizeCustomEmailUsername(`${fallbackFirst}.${fallbackLast}${uniqSuffix}`);
   }
 
-  const CREATE_EMAIL_FEE_NGN = 50;
-
   app.post('/api/email/create-selected', async (req, res) => {
-    let chargedUserId: string | null = null;
-    let chargedEmail: string | null = null;
-    let chargedRef: string | null = null;
-    let didChargeFee = false;
-
     try {
       const caller = await assertCallerNotModerated(req, res);
       if (!caller) return;
@@ -7822,38 +8157,20 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
           ? req.body.email.trim().toLowerCase()
           : null);
 
-      let latestWalletBalance: number | null = null;
-      if (caller.ownerUnlimited) {
-        const bal = await getUserWalletBalance(effectiveUserId, effectiveEmail);
-        latestWalletBalance = bal.balance;
-      } else {
-        const rawRef =
-          typeof req.body?.reference === 'string' && req.body.reference.trim()
-            ? req.body.reference.trim()
-            : `email-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-        const debitResult = await adjustUserWalletBalance({
-          userId: effectiveUserId,
-          email: effectiveEmail,
-          deltaNgn: -CREATE_EMAIL_FEE_NGN,
-          reference: rawRef,
-          details: `Custom email: ${candidateAddress}`,
+      await hydrateUserSubAndModerationFromDb(effectiveUserId, effectiveEmail);
+      const passUnlocked =
+        caller.ownerUnlimited || hasActiveEmailCreatorPass(effectiveUserId, effectiveEmail);
+      if (!passUnlocked) {
+        res.status(402).json({
+          requiresEmailPass: true,
+          insufficient: true,
+          error: `Unlock your Custom Email Pass (starting at $8/mo) to create ${candidateAddress}.`,
         });
-        if (debitResult.insufficient) {
-          const curBal = Math.max(0, debitResult.balance ?? 0);
-          res.status(402).json({
-            insufficient: true,
-            balance: curBal,
-            required: CREATE_EMAIL_FEE_NGN,
-            error: `Insufficient wallet balance (₦${curBal.toLocaleString()}). You need ₦${CREATE_EMAIL_FEE_NGN} to create ${candidateAddress}.`,
-          });
-          return;
-        }
-        chargedUserId = effectiveUserId;
-        chargedEmail = effectiveEmail;
-        chargedRef = rawRef;
-        didChargeFee = true;
-        latestWalletBalance = debitResult.balance;
+        return;
       }
+
+      const bal = await getUserWalletBalance(effectiveUserId, effectiveEmail);
+      const latestWalletBalance = bal.balance;
 
       const acct = await createCustomDomainMailbox({
         usernameInput: normUsername,
@@ -7868,19 +8185,11 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       res.json({
         ...acct,
         ownerUnlimited: caller.ownerUnlimited,
-        chargedAmount: didChargeFee ? CREATE_EMAIL_FEE_NGN : 0,
+        passUnlocked: true,
+        chargedAmount: 0,
         walletBalance: latestWalletBalance,
       });
     } catch (err) {
-      if (didChargeFee && chargedUserId && chargedRef) {
-        await adjustUserWalletBalance({
-          userId: chargedUserId,
-          email: chargedEmail,
-          deltaNgn: CREATE_EMAIL_FEE_NGN,
-          reference: `refund-${chargedRef}`,
-          details: 'Refund failed custom email creation',
-        }).catch(() => undefined);
-      }
       const status = (err as { statusCode?: number }).statusCode || 400;
       res.status(status).json({
         error: err instanceof Error ? err.message : `Could not create @${CUSTOM_EMAIL_DOMAIN} mailbox`,
@@ -7942,6 +8251,23 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       const hasCustomInput =
         (typeof req.body?.username === 'string' && req.body.username.trim().length > 0) ||
         (typeof req.body?.address === 'string' && req.body.address.trim().length > 0);
+      const effectiveUserId = normalizeWalletUserId(caller.userId || req.body?.userId);
+      const effectiveEmail =
+        caller.email ||
+        (typeof req.body?.email === 'string' && req.body.email.includes('@')
+          ? req.body.email.trim().toLowerCase()
+          : null);
+      if (hasCustomInput && !ownerUnlimited) {
+        await hydrateUserSubAndModerationFromDb(effectiveUserId, effectiveEmail);
+        if (!hasActiveEmailCreatorPass(effectiveUserId, effectiveEmail)) {
+          res.status(402).json({
+            requiresEmailPass: true,
+            insufficient: true,
+            error: 'Unlock your Custom Email Pass (starting at $8/mo) to create custom mailboxes.',
+          });
+          return;
+        }
+      }
       const usernameInput = hasCustomInput
         ? typeof req.body?.username === 'string'
           ? req.body.username
@@ -12615,6 +12941,309 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     }
   });
 
+  // Custom Email Creator Pass: Read caller's subscription state + live USD->NGN quotes
+  app.get('/api/email-pass/subscription', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    const caller = await getVerifiedSupabaseBearerUser(req);
+    const targetUserId = caller?.id || (typeof req.query.userId === 'string' ? req.query.userId.trim() : null);
+    const targetEmail = caller?.email || (typeof req.query.email === 'string' ? req.query.email.trim() : null);
+    await hydrateUserSubAndModerationFromDb(targetUserId, targetEmail);
+    const usdToNgnRate = await getUsdToNgnRate();
+    res.json(buildEmailCreatorStatusResponse(targetUserId, targetEmail, usdToNgnRate));
+  });
+
+  // Custom Email Creator Pass: Pay from VeriBox Naira Wallet Balance (server-authoritative pricing)
+  app.post('/api/email-pass/subscribe', async (req, res) => {
+    const caller = await getVerifiedSupabaseBearerUser(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in first to unlock Custom Email Creation.' });
+      return;
+    }
+
+    await hydrateUserSubAndModerationFromDb(caller.id, caller.email);
+    const clientIp = getRequestClientIp(req);
+    if (
+      caller.email !== OWNER_ADMIN_EMAIL &&
+      ((clientIp && bannedIpsSet.has(clientIp)) ||
+        bannedEmailsSet.has(caller.email) ||
+        strictModerationUserMap.has(caller.id))
+    ) {
+      const modCheck = await assertCallerNotModerated(req, res);
+      if (!modCheck) return;
+    }
+
+    const usdToNgnRate = await getUsdToNgnRate();
+    const quote = getEmailCreatorPlanQuote(
+      req.body?.billingPeriod,
+      req.body?.bonusChoice,
+      usdToNgnRate
+    );
+    const ref = `ep-wallet-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+
+    const debitResult = await adjustUserWalletBalance({
+      userId: caller.id,
+      email: caller.email,
+      deltaNgn: -quote.amountNgn,
+      reference: ref,
+      details: `Email Creator Pass · $${quote.amountUsd} (${quote.periodLabel})`,
+    });
+
+    if (debitResult.insufficient) {
+      res.status(402).json({
+        ok: false,
+        insufficient: true,
+        balance: debitResult.balance ?? 0,
+        required: quote.amountNgn,
+        requiredUsd: quote.amountUsd,
+        error: `Wallet balance is ₦${(debitResult.balance ?? 0).toLocaleString()}. This pass costs $${quote.amountUsd} (₦${quote.amountNgn.toLocaleString()}).`,
+      });
+      return;
+    }
+
+    const activated = await activateOrExtendEmailCreatorSubscription({
+      userId: caller.id,
+      email: caller.email,
+      billingPeriod: quote.billingPeriod,
+      bonusChoice: quote.bonusChoice,
+      paymentMethod: 'wallet',
+      reference: ref,
+      usdToNgnRate,
+    });
+
+    const status = buildEmailCreatorStatusResponse(caller.id, caller.email, usdToNgnRate);
+    res.json({
+      ok: true,
+      alreadyProcessed: activated.alreadyProcessed,
+      walletBalance: debitResult.balance,
+      ...status,
+    });
+  });
+
+  // Custom Email Creator Pass: Initialize Direct Card / Bank / USSD Checkout via Paystack
+  app.post('/api/email-pass/checkout', async (req, res) => {
+    const modCaller = await assertCallerNotModerated(req, res);
+    if (!modCaller) return;
+    const caller = modCaller.user;
+    if (!caller) {
+      res.status(401).json({ error: 'Please sign in first to unlock Custom Email Creation.' });
+      return;
+    }
+
+    const secretKey = getPaystackSecretKey();
+    if (!secretKey) {
+      res.json({
+        configured: false,
+        error: 'Direct card checkout is not configured yet. Pay from your VeriBox Wallet instead.',
+      });
+      return;
+    }
+
+    const usdToNgnRate = await getUsdToNgnRate();
+    const quote = getEmailCreatorPlanQuote(
+      req.body?.billingPeriod,
+      req.body?.bonusChoice,
+      usdToNgnRate
+    );
+
+    try {
+      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https');
+      const origin =
+        (req.headers.origin as string) ||
+        (req.headers.referer ? new URL(req.headers.referer as string).origin : '') ||
+        `${proto}://${req.headers.host}`;
+
+      const callbackUrl = `${origin}/?email_pass_verify=1`;
+
+      const response = await fetch('https://api.paystack.co/transaction/initialize', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${secretKey}`,
+          'Content-Type': 'application/json',
+          'User-Agent': USER_AGENT,
+        },
+        body: JSON.stringify({
+          email: caller.email,
+          amount: Math.round(quote.amountNgn * 100),
+          callback_url: callbackUrl,
+          channels: ['card', 'bank', 'ussd', 'bank_transfer', 'mobile_money'],
+          metadata: {
+            emailCreatorPass: true,
+            paymentPurpose: 'email_creator_pass',
+            userId: caller.id,
+            email: caller.email,
+            billingPeriod: quote.billingPeriod,
+            bonusChoice: quote.bonusChoice,
+            amountUsd: quote.amountUsd,
+            amountNgn: quote.amountNgn,
+            timestamp: new Date().toISOString(),
+          },
+        }),
+        signal: AbortSignal.timeout(9000),
+      });
+
+      const data = (await response.json()) as {
+        status?: boolean;
+        message?: string;
+        data?: {
+          authorization_url: string;
+          access_code: string;
+          reference: string;
+        };
+      };
+
+      if (!response.ok || !data.status || !data.data?.authorization_url) {
+        throw new Error(data.message || `Checkout initialization failed (${response.status})`);
+      }
+
+      res.json({
+        configured: true,
+        authorization_url: data.data.authorization_url,
+        access_code: data.data.access_code,
+        reference: data.data.reference,
+        quote,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to start Email Creator Pass checkout',
+      });
+    }
+  });
+
+  // Custom Email Creator Pass: Verify Direct Paystack Payment and Activate Pass
+  app.get('/api/email-pass/verify/:reference', async (req, res) => {
+    const reference = String(req.params.reference || '').trim();
+    if (!reference) {
+      res.status(400).json({ error: 'Missing payment reference' });
+      return;
+    }
+
+    await hydrateModerationFromDb(false);
+    const caller = await getVerifiedSupabaseBearerUser(req);
+    const usdToNgnRate = await getUsdToNgnRate();
+
+    if (processedEmailPassRefs.has(reference)) {
+      const matched = Array.from(emailCreatorSubscriptionsMap.values()).find(
+        (s) => s.reference === reference
+      );
+      const targetUid = caller?.id || matched?.userId || null;
+      const targetEmail = caller?.email || matched?.email || null;
+      res.json({
+        ok: true,
+        success: true,
+        alreadyProcessed: true,
+        reference,
+        ...buildEmailCreatorStatusResponse(targetUid, targetEmail, usdToNgnRate),
+      });
+      return;
+    }
+
+    const secretKey = getPaystackSecretKey();
+    if (!secretKey) {
+      res.status(400).json({ error: 'Payment gateway is not configured' });
+      return;
+    }
+
+    try {
+      const response = await fetch(
+        `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${secretKey}`,
+            Accept: 'application/json',
+            'User-Agent': USER_AGENT,
+          },
+          signal: AbortSignal.timeout(9000),
+        }
+      );
+
+      const data = (await response.json()) as {
+        status?: boolean;
+        message?: string;
+        data?: {
+          status: string;
+          amount: number;
+          reference: string;
+          customer?: { email?: string };
+          metadata?: {
+            emailCreatorPass?: boolean;
+            userId?: string;
+            email?: string;
+            billingPeriod?: string;
+            bonusChoice?: string;
+            amountNgn?: number;
+          };
+        };
+      };
+
+      if (!response.ok || !data.status || !data.data) {
+        throw new Error(data.message || 'Verification failed');
+      }
+
+      if (data.data.status !== 'success') {
+        res.status(400).json({
+          ok: false,
+          success: false,
+          status: data.data.status,
+          error: `Payment status is ${data.data.status}`,
+        });
+        return;
+      }
+
+      const meta = data.data.metadata || {};
+      const quote = getEmailCreatorPlanQuote(meta.billingPeriod, meta.bonusChoice, usdToNgnRate);
+      const paidNgn = Math.round(Number(data.data.amount || 0) / 100);
+      const minAcceptableNgn = Math.round(quote.amountNgn * 0.92);
+      if (paidNgn < minAcceptableNgn) {
+        res.status(400).json({
+          ok: false,
+          error: `Paid amount (₦${paidNgn}) is less than pass price (₦${quote.amountNgn})`,
+        });
+        return;
+      }
+
+      let targetUserId = caller?.id || (meta.userId ? String(meta.userId).trim() : '');
+      const targetEmail =
+        caller?.email ||
+        (meta.email ? String(meta.email).trim().toLowerCase() : null) ||
+        (data.data.customer?.email ? data.data.customer.email.trim().toLowerCase() : null);
+
+      if (!targetUserId && targetEmail) {
+        const sb = getSupabaseServerClient();
+        if (sb) {
+          const matchedUser = await resolveRegisteredUserByEmail(sb, targetEmail);
+          if (matchedUser) targetUserId = matchedUser.id;
+        }
+      }
+
+      if (!targetUserId) {
+        res.status(400).json({ error: 'Unable to match user account for this Email Creator Pass.' });
+        return;
+      }
+
+      const activated = await activateOrExtendEmailCreatorSubscription({
+        userId: targetUserId,
+        email: targetEmail,
+        billingPeriod: quote.billingPeriod,
+        bonusChoice: quote.bonusChoice,
+        paymentMethod: 'paystack',
+        reference: data.data.reference || reference,
+        usdToNgnRate,
+      });
+
+      res.json({
+        ok: true,
+        success: true,
+        alreadyProcessed: activated.alreadyProcessed,
+        reference: data.data.reference || reference,
+        ...buildEmailCreatorStatusResponse(targetUserId, targetEmail, usdToNgnRate),
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Email Creator Pass verification failed',
+      });
+    }
+  });
+
   // Verified Badge: Get Status and Plan Quotes
   app.get('/api/badge/subscription', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -16910,6 +17539,51 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       }
 
       if (
+        (d.metadata?.paymentPurpose === 'email_creator_pass' ||
+          (d.metadata as Record<string, unknown>)?.emailCreatorPass === true) &&
+        d.reference
+      ) {
+        await hydrateModerationFromDb(false);
+        const meta = d.metadata as Record<string, unknown>;
+        const usdToNgnRate = await getUsdToNgnRate();
+        const quote = getEmailCreatorPlanQuote(meta.billingPeriod, meta.bonusChoice, usdToNgnRate);
+        let epUserId = meta.userId ? String(meta.userId).trim() : '';
+        const epEmail =
+          (meta.email ? String(meta.email).trim().toLowerCase() : null) ||
+          (d.customer?.email ? d.customer.email.trim().toLowerCase() : null);
+
+        if (!epUserId && epEmail) {
+          const sb = getSupabaseServerClient();
+          if (sb) {
+            const matched = await resolveRegisteredUserByEmail(sb, epEmail);
+            if (matched) epUserId = matched.id;
+          }
+        }
+
+        if (epUserId && amountNgn >= Math.round(quote.amountNgn * 0.92)) {
+          const activated = await activateOrExtendEmailCreatorSubscription({
+            userId: epUserId,
+            email: epEmail,
+            billingPeriod: quote.billingPeriod,
+            bonusChoice: quote.bonusChoice,
+            paymentMethod: 'paystack',
+            reference: d.reference,
+            usdToNgnRate,
+          });
+          res.status(200).json({
+            received: true,
+            emailPassActivated: !activated.alreadyProcessed,
+            alreadyProcessed: activated.alreadyProcessed,
+            expiresAt: activated.subscription.expiresAt,
+          });
+          return;
+        }
+
+        res.status(200).json({ received: true, ignored: true, reason: 'email_pass_validation_failed' });
+        return;
+      }
+
+      if (
         (d.metadata?.paymentPurpose === 'verified_badge' || (d.metadata as Record<string, unknown>)?.verifiedBadge === true) &&
         d.reference
       ) {
@@ -17092,6 +17766,13 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         res.status(400).json({
           success: false,
           error: 'This transaction was for an Account Verification Badge and cannot be credited to your wallet balance.',
+        });
+        return;
+      }
+      if (rawMeta.paymentPurpose === 'email_creator_pass' || rawMeta.emailCreatorPass === true) {
+        res.status(400).json({
+          success: false,
+          error: 'This transaction was for an Email Creator Pass and cannot be credited to your wallet balance.',
         });
         return;
       }
@@ -18556,7 +19237,7 @@ Return strict JSON with keys: "intent", "reply", and "imagePrompt".
       return "Anytime! Let me know whenever you need anything else.";
     }
     if (/\b(veribox|custom email|temporary email|temp mail|inbox)\b/i.test(lower) && p.length < 110) {
-      return `VeriBox gives you live @${CUSTOM_EMAIL_DOMAIN} email inboxes with instant OTP code copying. You get 5 free random addresses daily, or you can create a custom password-protected address for ₦50 in Create.`;
+      return `VeriBox gives you live @${CUSTOM_EMAIL_DOMAIN} email inboxes with instant OTP code copying. You get 5 free random addresses weekly in Generate, or you can unlock Custom Email Creation starting at $8/mo.`;
     }
     if (hasImage && p.length < 25) {
       return "I can see your uploaded photo! Tell me what you'd like to do—for example, 'keep the same face and make him look toward the camera', 'remove the background object', or ask me anything about it.";

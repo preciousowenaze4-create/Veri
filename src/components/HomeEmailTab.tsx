@@ -293,7 +293,7 @@ export function HomeEmailTab({
 
         {!isOwnerAdmin && dailyRemaining === 0 && (
           <p className="mt-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
-            5/5 free emails used this week. Resets next week, or tap <strong>Create</strong> (₦50) for a custom address.
+            5/5 free emails used this week. Resets next week, or unlock <strong>Create</strong> for custom addresses.
           </p>
         )}
 

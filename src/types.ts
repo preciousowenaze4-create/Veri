@@ -738,3 +738,54 @@ export interface WallpaperSubscriptionState {
   plans?: WallpaperPlanQuote[];
 }
 
+export type EmailCreatorBillingPeriod = 'monthly' | '2months' | 'yearly' | '3years';
+export type EmailCreatorBonusChoice = 'bonus_time' | 'priority_otp';
+
+export interface EmailCreatorPlanQuote {
+  billingPeriod: EmailCreatorBillingPeriod;
+  periodLabel: string;
+  periodShortLabel: string;
+  bonusChoice: EmailCreatorBonusChoice;
+  baseMonths: number;
+  durationDays: number;
+  bonusDays: number;
+  totalDays: number;
+  amountUsd: number;
+  originalAmountUsd: number;
+  amountNgn: number;
+  originalAmountNgn: number;
+  usdToNgn: number;
+  discountPercent: number;
+  perMonthUsd: number;
+  perMonthNgn: number;
+}
+
+export interface EmailCreatorSubscriptionRecord {
+  userId: string;
+  email: string | null;
+  billingPeriod: EmailCreatorBillingPeriod;
+  bonusChoice: EmailCreatorBonusChoice;
+  amountUsd: number;
+  amountNgn: number;
+  startedAt: string;
+  expiresAt: string;
+  durationDays: number;
+  bonusDays: number;
+  paymentMethod: 'wallet' | 'paystack';
+  reference: string;
+  updatedAt: string;
+}
+
+export interface EmailCreatorSubscriptionState {
+  active: boolean;
+  expired: boolean;
+  isOwnerBypass?: boolean;
+  userId: string | null;
+  subscription: EmailCreatorSubscriptionRecord | null;
+  serverNow: number;
+  usdToNgn?: number;
+  paystackConfigured?: boolean;
+  plans?: EmailCreatorPlanQuote[];
+}
+
+

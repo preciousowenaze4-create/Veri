@@ -35,12 +35,14 @@ import {
 } from '../utils/directEmailFallback';
 import { ensureSupabaseClient, getActiveSupabaseClient } from '../utils/supabase';
 
-const CREATE_EMAIL_FEE_NGN = 50;
-
 interface CreateEmailTabProps {
   emailDomain?: string;
   isOwnerAdmin?: boolean;
   isAuthenticated?: boolean;
+  emailPassUnlocked?: boolean;
+  emailPassDaysLeft?: number;
+  emailPassExpired?: boolean;
+  onOpenEmailPass?: () => void;
   onRequireAuth?: (reason?: string) => void;
   walletBalance?: number;
   walletUserId?: string;
@@ -92,11 +94,15 @@ export function CreateEmailTab({
   emailDomain = CUSTOM_EMAIL_DOMAIN,
   isOwnerAdmin = false,
   isAuthenticated = true,
+  emailPassUnlocked = false,
+  emailPassDaysLeft = 0,
+  emailPassExpired = false,
+  onOpenEmailPass,
   onRequireAuth,
   walletBalance = 0,
   walletUserId = 'default-wallet',
   onWalletBalanceChange,
-  onOpenDeposit,
+  onOpenDeposit: _onOpenDeposit,
   savedEmails,
   deletedEmails = [],
   onComplete,
@@ -152,7 +158,7 @@ export function CreateEmailTab({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Email Choices & ₦50 Fee Session Tracking
+  // Email Choices & Pass Status Tracking
   const [options, setOptions] = useState<EmailSuggestionOption[]>([]);
   const [selectedOption, setSelectedOption] = useState<EmailSuggestionOption | null>(null);
   const [customUsername, setCustomUsername] = useState('');
@@ -428,11 +434,16 @@ export function CreateEmailTab({
     }
   };
 
-  // STEP 1B: Selecting Personal / Business / Privacy automatically loads Name entry screen first
+  // STEP 1B: Selecting Personal / Business / Privacy requires an active Email Creator Pass (or Owner)
   const handleSelectAccountModeAndStart = (mode: AccountMode) => {
-    setAccountMode(mode);
     setCreateMenuOpen(false);
     setError(null);
+    if (!isOwnerAdmin && !emailPassUnlocked) {
+      onShowToast('Unlock your Custom Email Pass ($8–$54) to create a new custom mailbox.');
+      onOpenEmailPass?.();
+      return;
+    }
+    setAccountMode(mode);
     const label =
       mode === 'business'
         ? 'Loading business email setup...'
@@ -1002,26 +1013,12 @@ export function CreateEmailTab({
         return;
       }
 
-      if (!isOwnerAdmin) {
-        let latestBal = effectiveBalance;
-        try {
-          const balRes = await fetchAuthenticatedBalance();
-          if (typeof balRes.balance === 'number' && (balRes.supabasePersisted || balRes.balance > 0)) {
-            latestBal = balRes.balance;
-            setLiveServerBalance(balRes.balance);
-            onWalletBalanceChange?.(balRes.balance);
-          }
-        } catch {
-          // Use effectiveBalance fallback
-        }
-
-        if (latestBal < CREATE_EMAIL_FEE_NGN) {
-          const msg = `Insufficient wallet balance (₦${latestBal.toLocaleString()}). You need ₦${CREATE_EMAIL_FEE_NGN} to create a @${activeDomain} email.`;
-          setError(msg);
-          onShowToast(msg);
-          onOpenDeposit?.();
-          return;
-        }
+      if (!isOwnerAdmin && !emailPassUnlocked) {
+        const msg = `Unlock your Custom Email Pass ($8–$54) to create a @${activeDomain} email.`;
+        setError(msg);
+        onShowToast(msg);
+        onOpenEmailPass?.();
+        return;
       }
 
       navigateBrowserTo('password', 260);
@@ -1045,9 +1042,16 @@ export function CreateEmailTab({
     navigateBrowserTo('terms');
   };
 
-  // STEP 5: Privacy & Terms Scroll -> Allow & Confirm (Atomically deducts exact ₦50 & creates live @veribox.name.ng mailbox)
+  // STEP 5: Privacy & Terms Scroll -> Allow & Confirm (Creates live @veribox.name.ng mailbox under Email Creator Pass)
   const handleAllowAndFinish = async () => {
     if (!selectedOption || creatingFinal) return;
+    if (!isOwnerAdmin && !emailPassUnlocked) {
+      const msg = 'Unlock your Custom Email Pass ($8–$54) to finish creating this email.';
+      setError(msg);
+      onShowToast(msg);
+      onOpenEmailPass?.();
+      return;
+    }
     if (isDeviceOffline()) {
       const offlineMsg = 'You are offline — reconnect to create this email.';
       setError(offlineMsg);
@@ -1094,7 +1098,7 @@ export function CreateEmailTab({
           accountMode,
           userId: walletUserId,
           reference: confirmRef,
-          chargeFee: true,
+          chargeFee: false,
         }),
         signal: AbortSignal.timeout(10000),
       });
@@ -1103,23 +1107,20 @@ export function CreateEmailTab({
         TempEmailAccount & {
           error?: string;
           insufficient?: boolean;
+          requiresEmailPass?: boolean;
           balance?: number | null;
           walletBalance?: number | null;
           chargedAmount?: number;
         }
       >(res);
 
-      if (res.status === 402 || parsed.insufficient) {
-        const serverBal =
-          typeof parsed.balance === 'number' ? parsed.balance : effectiveBalance;
-        setLiveServerBalance(serverBal);
-        onWalletBalanceChange?.(serverBal);
+      if (res.status === 402 || parsed.requiresEmailPass || parsed.insufficient) {
         const msg =
           parsed.error ||
-          `Insufficient wallet balance (₦${serverBal.toLocaleString()}). Deposit at least ₦${CREATE_EMAIL_FEE_NGN} to continue.`;
+          'Unlock your Custom Email Pass (starting at $8/mo) to create custom mailboxes.';
         setError(msg);
         onShowToast(msg);
-        onOpenDeposit?.();
+        onOpenEmailPass?.();
         setCreatingFinal(false);
         setIsBrowserLoading(false);
         return;
@@ -1134,13 +1135,6 @@ export function CreateEmailTab({
       if (typeof parsed.walletBalance === 'number') {
         setLiveServerBalance(parsed.walletBalance);
         onWalletBalanceChange?.(parsed.walletBalance);
-      } else if (!isOwnerAdmin && (parsed.chargedAmount ?? CREATE_EMAIL_FEE_NGN) > 0) {
-        const nextBal = Math.max(
-          0,
-          effectiveBalance - (parsed.chargedAmount ?? CREATE_EMAIL_FEE_NGN)
-        );
-        setLiveServerBalance(nextBal);
-        onWalletBalanceChange?.(nextBal);
       }
 
       const newAccount: TempEmailAccount = {
@@ -1155,12 +1149,7 @@ export function CreateEmailTab({
         displayName: parsed.displayName || fullName || undefined,
       };
 
-      const chargedAmt = parsed.chargedAmount ?? (isOwnerAdmin ? 0 : CREATE_EMAIL_FEE_NGN);
-      onShowToast(
-        chargedAmt > 0
-          ? `Mailbox active: ${newAccount.address} · ₦${chargedAmt} deducted`
-          : `Mailbox active: ${newAccount.address}`
-      );
+      onShowToast(`Mailbox active: ${newAccount.address}`);
       onComplete(newAccount);
     } catch (err) {
       setError(
@@ -1268,7 +1257,35 @@ export function CreateEmailTab({
             </button>
           </div>
 
-          <div className="mt-6 rounded-2xl border border-[#D4AF37]/20 bg-[#FAF7F0]/60 p-4 dark:bg-[#0A0906]/60">
+          {/* Gold Unlock Custom Email Pass Prompt when locked */}
+          {!isOwnerAdmin && !emailPassUnlocked && (
+            <button
+              type="button"
+              onClick={() => onOpenEmailPass?.()}
+              className="mt-4 flex w-full items-center justify-between gap-3 rounded-2xl border border-[#D4AF37]/60 bg-gradient-to-r from-[#1D1912] via-[#13110C] to-[#0D0B08] px-4 py-3 text-left shadow-lg hover:brightness-110 transition-all cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#F5D77A]">
+                  <Lock className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-[#FCE69B] truncate">
+                    {emailPassExpired
+                      ? 'Email Pass Expired · Renew ($8–$54)'
+                      : 'Unlock Custom Email Creation ($8–$54)'}
+                  </p>
+                  <p className="text-[10.5px] text-[#BDB39E] truncate">
+                    Monthly, 2 Months, Yearly ($35) or 3 Years ($54)
+                  </p>
+                </div>
+              </div>
+              <span className="shrink-0 rounded-lg bg-[#D4AF37] px-2.5 py-1 text-[10.5px] font-black text-[#0A0906]">
+                Unlock
+              </span>
+            </button>
+          )}
+
+          <div className="mt-4 rounded-2xl border border-[#D4AF37]/20 bg-[#FAF7F0]/60 p-4 dark:bg-[#0A0906]/60">
             <div className="grid grid-cols-2 gap-2 text-[11px] font-semibold text-[#6E6552] dark:text-[#D5CCB8]">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="h-3.5 w-3.5 text-[#D4AF37]" />
@@ -1279,7 +1296,9 @@ export function CreateEmailTab({
                 <span>
                   {isOwnerAdmin
                     ? 'Owner · Free Unlimited'
-                    : `₦${CREATE_EMAIL_FEE_NGN} / Custom Mailbox`}
+                    : emailPassUnlocked
+                      ? `Pass Active · ${emailPassDaysLeft}d left`
+                      : 'Creator Pass · $8 – $54'}
                 </span>
               </div>
             </div>
@@ -1996,7 +2015,7 @@ export function CreateEmailTab({
               </form>
             )}
 
-            {/* SCREEN 3: CHOOSE OR CREATE CUSTOM @veribox.name.ng ADDRESS (₦50 fee on Next) */}
+            {/* SCREEN 3: CHOOSE OR CREATE CUSTOM @veribox.name.ng ADDRESS */}
             {!loadingMessage && screen === 'choose' && (
               <div className="mt-6 space-y-4">
                 <div>
@@ -2006,11 +2025,11 @@ export function CreateEmailTab({
                   <p className="mt-0.5 text-xs text-[#6E6552] dark:text-[#A89F8C]">
                     {isOwnerAdmin
                       ? 'Pick a suggested address or type your own custom username (Free Unlimited for Owner)'
-                      : `Pick a suggested address or type your own custom username (₦${CREATE_EMAIL_FEE_NGN} fee)`}
+                      : 'Pick a suggested address or type your own custom username (Included in your Pass)'}
                   </p>
                 </div>
 
-                {/* Live Wallet Balance & Fee Summary Bar */}
+                {/* Pass & Wallet Status Summary Bar */}
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D4AF37]/30 bg-[#FAF7F0] px-3.5 py-2.5 text-xs dark:bg-[#0A0906]">
                   <div className="flex items-center gap-2">
                     <Wallet className="h-3.5 w-3.5 text-[#D4AF37]" />
@@ -2022,28 +2041,33 @@ export function CreateEmailTab({
                     <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300">
                       Owner Free · ₦0
                     </span>
-                  ) : (
-                    <span className="rounded-md bg-[#D4AF37]/15 px-2 py-0.5 text-[11px] font-extrabold text-[#8A6208] tabular-nums dark:text-[#F5D77A]">
-                      Fee: ₦{CREATE_EMAIL_FEE_NGN} on Confirm
+                  ) : emailPassUnlocked ? (
+                    <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-extrabold text-emerald-700 tabular-nums dark:text-emerald-300">
+                      Pass Unlocked · {emailPassDaysLeft}d left
                     </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onOpenEmailPass?.()}
+                      className="rounded-md bg-[#D4AF37] px-2.5 py-0.5 text-[11px] font-extrabold text-[#0A0906] hover:bg-[#E5C150] cursor-pointer"
+                    >
+                      Unlock Pass · From $8
+                    </button>
                   )}
                 </div>
 
-                {!isOwnerAdmin && effectiveBalance < CREATE_EMAIL_FEE_NGN && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2.5 text-xs">
-                    <span className="font-semibold text-rose-700 dark:text-rose-200">
-                      Insufficient balance (₦{effectiveBalance.toLocaleString()}). Deposit at least ₦
-                      {CREATE_EMAIL_FEE_NGN} to continue.
+                {!isOwnerAdmin && !emailPassUnlocked && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#D4AF37]/50 bg-gradient-to-r from-[#1D1912] to-[#0D0B08] px-3.5 py-2.5 text-xs">
+                    <span className="font-semibold text-[#FCE69B]">
+                      Custom Email Pass required ($8 – $54) to create a new custom mailbox.
                     </span>
-                    {onOpenDeposit && (
-                      <button
-                        type="button"
-                        onClick={onOpenDeposit}
-                        className="rounded-lg bg-[#D4AF37] px-3 py-1 text-[11px] font-extrabold text-[#0A0906] hover:bg-[#E5C150] whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        Top Up Wallet
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenEmailPass?.()}
+                      className="rounded-lg bg-[#D4AF37] px-3 py-1 text-[11px] font-extrabold text-[#0A0906] hover:bg-[#E5C150] whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Unlock Now
+                    </button>
                   </div>
                 )}
 
@@ -2091,14 +2115,8 @@ export function CreateEmailTab({
                             {opt.address}
                           </span>
                         </div>
-                        <span
-                          className={`shrink-0 font-mono text-[11px] font-bold ${
-                            isOwnerAdmin
-                              ? 'text-emerald-600 dark:text-emerald-300'
-                              : 'text-[#8A6208] dark:text-[#F5D77A]'
-                          }`}
-                        >
-                          {isOwnerAdmin ? 'Free' : `₦${CREATE_EMAIL_FEE_NGN}`}
+                        <span className="shrink-0 font-mono text-[11px] font-bold text-emerald-600 dark:text-emerald-300">
+                          {isOwnerAdmin || emailPassUnlocked ? 'Included' : 'Pass'}
                         </span>
                       </button>
                     );
@@ -2479,11 +2497,7 @@ export function CreateEmailTab({
                       ) : (
                         <>
                           <Check className="h-4 w-4 stroke-[3]" />
-                          <span>
-                            {isOwnerAdmin
-                              ? 'Allow & Confirm'
-                              : `Allow & Confirm · ₦${CREATE_EMAIL_FEE_NGN}`}
-                          </span>
+                          <span>Allow &amp; Confirm</span>
                         </>
                       )}
                     </button>

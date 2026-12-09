@@ -19,6 +19,7 @@ import { BottomNav } from './components/BottomNav';
 import { CornerDrawer } from './components/CornerDrawer';
 import { CreateEmailTab } from './components/CreateEmailTab';
 import { DepositModal } from './components/DepositModal';
+import { EmailSubscriptionModal } from './components/EmailSubscriptionModal';
 import { HomeEmailTab } from './components/HomeEmailTab';
 import { ImageGenTab } from './components/ImageGenTab';
 import { ProfileTab, type ProfileSubTab } from './components/ProfileTab';
@@ -52,6 +53,7 @@ import type {
   AdminTransferRecord,
   BanAppealRecord,
   CopiedOtpRecord,
+  EmailCreatorSubscriptionState,
   EmailMessageDetail,
   EmailMessageSummary,
   GlobalBackgroundConfig,
@@ -108,8 +110,10 @@ const STORAGE_KEYS = {
   creditedRefs: 'veribox_credited_refs_v2',
   pendingRef: 'veribox_pending_paystack_ref',
   pendingWallpaperRef: 'veribox_pending_wallpaper_ref',
+  pendingEmailPassRef: 'veribox_pending_email_pass_ref',
   pendingBadgeRef: 'veribox_pending_badge_ref',
   wallpaperSubCache: 'veribox_wallpaper_sub_v1',
+  emailPassSubCache: 'veribox_email_pass_sub_v1',
   badgeStateCache: 'veribox_badge_state_v1',
   weeklyGenerateQuota: 'veribox_weekly_generate_quota_v1',
   globalBgCache: 'veribox_global_bg_cache_v1',
@@ -412,6 +416,15 @@ export default function App() {
   const [wallpaperPickerRequestToken, setWallpaperPickerRequestToken] = useState<number>(0);
   const pendingPickerAfterPayRef = useRef<boolean>(false);
 
+  const [emailPassSub, setEmailPassSub] = useState<EmailCreatorSubscriptionState | null>(() =>
+    readStorage<EmailCreatorSubscriptionState | null>(
+      `${STORAGE_KEYS.emailPassSubCache}:${walletUserId}`,
+      null
+    )
+  );
+  const [emailPassExpiryNowMs, setEmailPassExpiryNowMs] = useState<number>(() => Date.now());
+  const [emailPassModalOpen, setEmailPassModalOpen] = useState<boolean>(false);
+
   const [globalBgConfig, setGlobalBgConfig] = useState<GlobalBackgroundConfig | null>(() =>
     readStorage<GlobalBackgroundConfig | null>(STORAGE_KEYS.globalBgCache, null)
   );
@@ -464,6 +477,7 @@ export default function App() {
     isOverlayOpen ||
       depositModalOpen ||
       wallpaperModalOpen ||
+      emailPassModalOpen ||
       badgeModalOpen ||
       securityPasswordModalOpen
   );
@@ -539,6 +553,20 @@ export default function App() {
         wallpaperSub.subscription?.expiresAt &&
         Date.parse(wallpaperSub.subscription.expiresAt) > wallpaperExpiryNowMs)
   );
+
+  const emailPassExpiresMs = emailPassSub?.subscription?.expiresAt
+    ? Date.parse(emailPassSub.subscription.expiresAt)
+    : 0;
+  const isEmailPassUnlocked = Boolean(
+    isOwnerAdmin ||
+      (emailPassSub?.active &&
+        emailPassSub.subscription?.expiresAt &&
+        emailPassExpiresMs > emailPassExpiryNowMs)
+  );
+  const emailPassDaysLeft =
+    isEmailPassUnlocked && Number.isFinite(emailPassExpiresMs) && emailPassExpiresMs > emailPassExpiryNowMs
+      ? Math.max(1, Math.ceil((emailPassExpiresMs - emailPassExpiryNowMs) / 86_400_000))
+      : 0;
 
   const applyNumbersLockPayload = useCallback((lockCfg: NumbersLockConfig | null | undefined) => {
     if (!lockCfg || typeof lockCfg.locked !== 'boolean') return;
@@ -2898,6 +2926,99 @@ export default function App() {
     [getAuthAccessToken, applyWallpaperSubPayload, handleChangeBgSourcePreference, showToast]
   );
 
+  const applyEmailPassSubPayload = useCallback(
+    (nextState: EmailCreatorSubscriptionState | null | undefined) => {
+      if (!nextState) return;
+      const expiresMs = nextState.subscription?.expiresAt
+        ? Date.parse(nextState.subscription.expiresAt)
+        : 0;
+      const now = Date.now();
+      const computedExpired = Boolean(
+        nextState.subscription && (!Number.isFinite(expiresMs) || expiresMs <= now)
+      );
+      const computedActive = Boolean(
+        nextState.subscription && Number.isFinite(expiresMs) && expiresMs > now
+      );
+      const normalized: EmailCreatorSubscriptionState = {
+        ...nextState,
+        active: nextState.active && computedActive,
+        expired: Boolean(nextState.expired || computedExpired),
+      };
+      setEmailPassSub(normalized);
+      setEmailPassExpiryNowMs(now);
+      try {
+        localStorage.setItem(
+          `${STORAGE_KEYS.emailPassSubCache}:${walletUserId}`,
+          JSON.stringify(normalized)
+        );
+      } catch {
+        // Non-blocking
+      }
+    },
+    [walletUserId]
+  );
+
+  const syncEmailPassSubscription = useCallback(async () => {
+    if (isDeviceOffline()) return;
+    try {
+      const sbToken = await getAuthAccessToken();
+      const headers: Record<string, string> = {};
+      if (sbToken) {
+        headers.Authorization = `Bearer ${sbToken}`;
+      }
+      const res = await fetch('/api/email-pass/subscription', {
+        headers,
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = await parseJsonResponse<EmailCreatorSubscriptionState>(res);
+      applyEmailPassSubPayload(data);
+    } catch {
+      // Non-blocking fallback
+    }
+  }, [getAuthAccessToken, applyEmailPassSubPayload]);
+
+  const verifyEmailPassReference = useCallback(
+    async (reference: string) => {
+      if (!reference || isDeviceOffline()) return;
+      try {
+        const sbToken = await getAuthAccessToken();
+        const headers: Record<string, string> = {};
+        if (sbToken) {
+          headers.Authorization = `Bearer ${sbToken}`;
+        }
+        const res = await fetch(
+          `/api/email-pass/verify/${encodeURIComponent(reference)}`,
+          { headers, cache: 'no-store' }
+        );
+        const data = await parseJsonResponse<
+          EmailCreatorSubscriptionState & {
+            ok?: boolean;
+            success?: boolean;
+            alreadyProcessed?: boolean;
+            error?: string;
+          }
+        >(res);
+
+        if (res.ok && (data.ok || data.success)) {
+          try {
+            localStorage.removeItem(STORAGE_KEYS.pendingEmailPassRef);
+          } catch {
+            // Non-blocking
+          }
+          applyEmailPassSubPayload(data);
+          if (!data.alreadyProcessed) {
+            showToast('Custom Email Pass activated! You can now create custom mailboxes.');
+          }
+          setActiveTab('create');
+        }
+      } catch {
+        // Retry on next focus
+      }
+    },
+    [getAuthAccessToken, applyEmailPassSubPayload, showToast]
+  );
+
   const applyBadgeStatePayload = useCallback(
     (payload: VerifiedBadgeState | null | undefined) => {
       if (!payload) return;
@@ -3014,13 +3135,47 @@ export default function App() {
     setWallpaperExpiryNowMs(Date.now());
     void syncWallpaperSubscription();
 
+    const cachedEmailPass = readStorage<EmailCreatorSubscriptionState | null>(
+      `${STORAGE_KEYS.emailPassSubCache}:${walletUserId}`,
+      null
+    );
+    setEmailPassSub(cachedEmailPass);
+    setEmailPassExpiryNowMs(Date.now());
+    void syncEmailPassSubscription();
+
     const cachedBadge = readStorage<VerifiedBadgeState | null>(
       `${STORAGE_KEYS.badgeStateCache}:${walletUserId}`,
       null
     );
     setBadgeState(cachedBadge);
     void syncBadgeSubscription();
-  }, [walletUserId, syncWallpaperSubscription, syncBadgeSubscription]);
+  }, [walletUserId, syncWallpaperSubscription, syncEmailPassSubscription, syncBadgeSubscription]);
+
+  useEffect(() => {
+    const expiresIso = emailPassSub?.subscription?.expiresAt;
+    if (!expiresIso) return;
+    const expiresMs = Date.parse(expiresIso);
+    if (!Number.isFinite(expiresMs)) return;
+
+    const remainingMs = expiresMs - Date.now();
+    if (remainingMs <= 0) {
+      setEmailPassExpiryNowMs(Date.now());
+      if (emailPassSub?.active) {
+        setEmailPassSub((prev) =>
+          prev ? { ...prev, active: false, expired: true } : prev
+        );
+      }
+      return;
+    }
+
+    const waitMs = Math.min(remainingMs + 150, 2_147_000_000);
+    const timeoutId = window.setTimeout(() => {
+      setEmailPassExpiryNowMs(Date.now());
+      void syncEmailPassSubscription();
+    }, waitMs);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [emailPassSub?.subscription?.expiresAt, emailPassSub?.active, syncEmailPassSubscription]);
 
   useEffect(() => {
     const expiresIso = wallpaperSub?.subscription?.expiresAt;
@@ -3165,12 +3320,21 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     const urlReference = params.get('reference') || params.get('trxref');
     const isWallpaperVerify = params.get('wallpaper_verify') === '1';
+    const isEmailPassVerify = params.get('email_pass_verify') === '1';
     const isBadgeVerify = params.get('badge_verify') === '1';
 
     if (urlReference && isBadgeVerify) {
       void verifyBadgeReference(urlReference).finally(() => {
         const clean = new URL(window.location.href);
         clean.searchParams.delete('badge_verify');
+        clean.searchParams.delete('reference');
+        clean.searchParams.delete('trxref');
+        window.history.replaceState({}, document.title, `${clean.pathname}${clean.search}`);
+      });
+    } else if (urlReference && isEmailPassVerify) {
+      void verifyEmailPassReference(urlReference).finally(() => {
+        const clean = new URL(window.location.href);
+        clean.searchParams.delete('email_pass_verify');
         clean.searchParams.delete('reference');
         clean.searchParams.delete('trxref');
         window.history.replaceState({}, document.title, `${clean.pathname}${clean.search}`);
@@ -3197,6 +3361,10 @@ export default function App() {
         if (pendingBadgeRef) {
           void verifyBadgeReference(pendingBadgeRef);
         }
+        const pendingEmailPassRef = localStorage.getItem(STORAGE_KEYS.pendingEmailPassRef);
+        if (pendingEmailPassRef) {
+          void verifyEmailPassReference(pendingEmailPassRef);
+        }
         const pendingWallpaperRef = localStorage.getItem(STORAGE_KEYS.pendingWallpaperRef);
         if (pendingWallpaperRef) {
           void verifyWallpaperReference(pendingWallpaperRef);
@@ -3214,11 +3382,16 @@ export default function App() {
       if (isDeviceOffline()) return;
       void syncServerWalletBalance();
       void syncWallpaperSubscription();
+      void syncEmailPassSubscription();
       void syncBadgeSubscription();
       try {
         const pendingBadgeRef = localStorage.getItem(STORAGE_KEYS.pendingBadgeRef);
         if (pendingBadgeRef) {
           void verifyBadgeReference(pendingBadgeRef);
+        }
+        const pendingEmailPassRef = localStorage.getItem(STORAGE_KEYS.pendingEmailPassRef);
+        if (pendingEmailPassRef) {
+          void verifyEmailPassReference(pendingEmailPassRef);
         }
         const pendingWallpaperRef = localStorage.getItem(STORAGE_KEYS.pendingWallpaperRef);
         if (pendingWallpaperRef) {
@@ -3240,9 +3413,11 @@ export default function App() {
     authHydrated,
     verifyDepositReference,
     verifyWallpaperReference,
+    verifyEmailPassReference,
     verifyBadgeReference,
     syncServerWalletBalance,
     syncWallpaperSubscription,
+    syncEmailPassSubscription,
     syncBadgeSubscription,
   ]);
 
@@ -4294,7 +4469,7 @@ export default function App() {
     const usedThisWeek = readWeeklyGenerateCount(walletUserId);
     setWeeklyGenerateUsed(usedThisWeek);
     if (!isOwnerAdmin && usedThisWeek >= FREE_WEEKLY_EMAIL_LIMIT) {
-      const limitMsg = `Weekly free limit reached (${FREE_WEEKLY_EMAIL_LIMIT}/${FREE_WEEKLY_EMAIL_LIMIT} this week). Resets next week or use Create (₦50).`;
+      const limitMsg = `Weekly free limit reached (${FREE_WEEKLY_EMAIL_LIMIT}/${FREE_WEEKLY_EMAIL_LIMIT} this week). Resets next week, or unlock Custom Email in Create.`;
       setGenerateEmailError(limitMsg);
       showToast(limitMsg);
       return;
@@ -5402,6 +5577,13 @@ export default function App() {
             emailDomain={emailDomain}
             isOwnerAdmin={isOwnerAdmin}
             isAuthenticated={isAuthenticated}
+            emailPassUnlocked={isEmailPassUnlocked}
+            emailPassDaysLeft={emailPassDaysLeft}
+            emailPassExpired={Boolean(emailPassSub?.expired)}
+            onOpenEmailPass={() => {
+              void syncEmailPassSubscription();
+              setEmailPassModalOpen(true);
+            }}
             onRequireAuth={(reason) =>
               openAuthModal(reason || 'Sign in to create an email', () => setActiveTab('create'))
             }
@@ -5815,6 +5997,40 @@ export default function App() {
         void fetchUserTransfers();
         void checkModerationStatus();
         setBadgeModalOpen(false);
+      }}
+      onShowToast={showToast}
+    />
+    <EmailSubscriptionModal
+      open={emailPassModalOpen}
+      isAuthenticated={isAuthenticated}
+      isOwnerAdmin={isOwnerAdmin}
+      walletBalance={walletBalance}
+      subscriptionState={emailPassSub}
+      expiredNotice={Boolean(emailPassSub?.expired)}
+      onClose={() => setEmailPassModalOpen(false)}
+      onRequireAuth={(reason, resumeAfterAuth) => {
+        setEmailPassModalOpen(false);
+        requireAuth(reason, () => {
+          resumeAfterAuth();
+          setEmailPassModalOpen(true);
+        });
+      }}
+      onOpenTopUp={(suggestedAmount, hintLabel) => {
+        setEmailPassModalOpen(false);
+        openDepositWithIntent(suggestedAmount, hintLabel);
+      }}
+      onSubscriptionActivated={(nextState, newWalletBalance) => {
+        applyEmailPassSubPayload(nextState);
+        if (typeof newWalletBalance === 'number') {
+          setWalletBalance(newWalletBalance);
+        }
+        void fetchUserTransfers();
+        setEmailPassModalOpen(false);
+        setActiveTab('create');
+      }}
+      onStartCreating={() => {
+        setEmailPassModalOpen(false);
+        setActiveTab('create');
       }}
       onShowToast={showToast}
     />

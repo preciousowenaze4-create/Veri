@@ -281,18 +281,17 @@ export function CreateEmailTab({
     };
   }, [inBrowser, screen, isAuthenticated, walletUserId, onWalletBalanceChange]);
 
-  // Trigger smooth browser page loading
+  // Switch browser page immediately with zero hardcoded loading delays
   const navigateBrowserTo = (
     nextScreen: BrowserScreen,
-    delayMs = 360,
-    statusText?: string
+    _delayMs = 0,
+    _statusText?: string
   ) => {
     setError(null);
     setCreateMenuOpen(false);
-    setLoadingMessage(statusText || null);
-    setIsBrowserLoading(true);
-    setBrowserProgress(35);
-    const pTimer = setTimeout(() => setBrowserProgress(85), 160);
+    setLoadingMessage(null);
+    setIsBrowserLoading(false);
+    setBrowserProgress(0);
 
     if (nextScreen === 'terms') {
       setAgreeSpamShield(false);
@@ -301,15 +300,7 @@ export function CreateEmailTab({
       setHasScrolledTermsToBottom(false);
     }
 
-    setTimeout(() => {
-      clearTimeout(pTimer);
-      setBrowserProgress(100);
-      setScreen(nextScreen);
-      setError(null);
-      setIsBrowserLoading(false);
-      setLoadingMessage(null);
-      setTimeout(() => setBrowserProgress(0), 200);
-    }, delayMs);
+    setScreen(nextScreen);
   };
 
   useEffect(() => {
@@ -425,12 +416,11 @@ export function CreateEmailTab({
       setRecoveryEmail(localMatch?.address || query);
       setRecoveryPassword('');
       setShowRecoveryPassword(false);
-      setBrowserProgress(100);
       setScreen('signin-password');
     } finally {
       setIsBrowserLoading(false);
       setLoadingMessage(null);
-      setTimeout(() => setBrowserProgress(0), 200);
+      setBrowserProgress(0);
     }
   };
 
@@ -1021,13 +1011,13 @@ export function CreateEmailTab({
         return;
       }
 
-      navigateBrowserTo('password', 260);
+      navigateBrowserTo('password');
     } catch {
-      navigateBrowserTo('password', 260);
+      navigateBrowserTo('password');
     } finally {
       setCheckingStepBalance(false);
       setIsBrowserLoading(false);
-      setTimeout(() => setBrowserProgress(0), 200);
+      setBrowserProgress(0);
     }
   };
 

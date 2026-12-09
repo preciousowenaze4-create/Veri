@@ -1118,6 +1118,23 @@ function getSupabaseServerClient(): SupabaseClient | null {
   return cachedSupabaseClient;
 }
 
+function getSupabaseUserScopedClient(jwt?: string | null): SupabaseClient | null {
+  const cleanJwt = (jwt || '').trim();
+  if (!cleanJwt) return null;
+  const { url, anonKey } = getSupabasePublicConfig();
+  const { key: serverKey } = getSupabaseServerConfig();
+  const clientKey = anonKey || serverKey;
+  if (!url || clientKey.length < 10) return null;
+  return createClient(url, clientKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: {
+      headers: {
+        Authorization: `Bearer ${cleanJwt}`,
+      },
+    },
+  });
+}
+
 function normalizeServiceSlug(platform: string): string {
   const p = platform.toLowerCase().trim().replace(/[^a-z0-9_-]/g, '');
   return p || 'whatsapp';
@@ -2252,7 +2269,20 @@ function inStockNgnMore(existing: number, candidate: number): boolean {
 export function createApiApp() {
   const app = express();
 
-  const OWNER_ADMIN_EMAIL = 'preciousddkid@gmail.com';
+  const DEFAULT_OWNER_ADMIN_EMAILS = ['preciousddkid@gmail.com', 'ddkidrich@gmail.com'];
+  function getOwnerAdminEmails(): string[] {
+    const extra = String(process.env.OWNER_ADMIN_EMAIL || process.env.OWNER_ADMIN_EMAILS || '')
+      .split(/[\s,;]+/)
+      .map((e) => e.trim().toLowerCase())
+      .filter((e) => e.includes('@'));
+    return Array.from(new Set([...DEFAULT_OWNER_ADMIN_EMAILS, ...extra]));
+  }
+  function isOwnerAdminEmail(email: string | null | undefined): boolean {
+    const clean = (email || '').trim().toLowerCase();
+    if (!clean) return false;
+    return getOwnerAdminEmails().includes(clean);
+  }
+  const PRIMARY_OWNER_ADMIN_EMAIL = getOwnerAdminEmails()[0] || 'preciousddkid@gmail.com';
   const INBOUND_AUDIT_ADDRESS = '__inbound_audit__@system.veribox';
 
   interface InboundAttemptLog {
@@ -2440,6 +2470,7 @@ export function createApiApp() {
   app.use('/api/email/inbound', express.raw({ limit: '5mb', type: '*/*' }));
 
   // Capture raw binary media uploads for Owner Global Background 3-video broadcast
+  app.use('/api/admin/global-background/upload-chunk', express.raw({ limit: '5mb', type: '*/*' }));
   app.use('/api/admin/global-background/upload', express.raw({ limit: '100mb', type: '*/*' }));
 
   app.use(
@@ -3308,30 +3339,23 @@ export function createApiApp() {
   let cachedMediaStorageDir: string | null = null;
   function getMediaStorageDir(): string {
     if (cachedMediaStorageDir) return cachedMediaStorageDir;
-    const publicBg = path.resolve(process.cwd(), 'public', 'backgrounds');
-    try {
-      fs.mkdirSync(publicBg, { recursive: true });
-      fs.accessSync(publicBg, fs.constants.W_OK);
-      cachedMediaStorageDir = publicBg;
-      return publicBg;
-    } catch {
-      const preferred = path.resolve(process.cwd(), '.veribox-media');
+    const candidates = [
+      path.resolve(process.cwd(), '.veribox-media'),
+      '/tmp/veribox-media',
+      path.resolve(process.cwd(), 'public', 'backgrounds'),
+    ];
+    for (const dir of candidates) {
       try {
-        fs.mkdirSync(preferred, { recursive: true });
-        fs.accessSync(preferred, fs.constants.W_OK);
-        cachedMediaStorageDir = preferred;
-        return preferred;
+        fs.mkdirSync(dir, { recursive: true });
+        fs.accessSync(dir, fs.constants.W_OK);
+        cachedMediaStorageDir = dir;
+        return dir;
       } catch {
-        const fallback = '/tmp/veribox-media';
-        try {
-          fs.mkdirSync(fallback, { recursive: true });
-        } catch {
-          // ignore
-        }
-        cachedMediaStorageDir = fallback;
-        return fallback;
+        // try next candidate
       }
     }
+    cachedMediaStorageDir = '/tmp/veribox-media';
+    return cachedMediaStorageDir;
   }
 
   function withTimeoutPromise<T, F = T>(
@@ -3353,9 +3377,9 @@ export function createApiApp() {
   function getAllMediaCandidateDirs(): string[] {
     const dirs = [
       getMediaStorageDir(),
-      path.resolve(process.cwd(), 'public', 'backgrounds'),
       path.resolve(process.cwd(), '.veribox-media'),
       '/tmp/veribox-media',
+      path.resolve(process.cwd(), 'public', 'backgrounds'),
     ];
     return Array.from(new Set(dirs));
   }
@@ -3428,34 +3452,35 @@ export function createApiApp() {
       updatedAt: new Date(0).toISOString(),
       updatedBy: null,
     };
-    try {
-      const searchPaths = [
-        path.join(process.cwd(), 'public', 'backgrounds', 'numbers-lock-config.json'),
-        path.join(process.cwd(), '.veribox-media', 'numbers-lock-config.json'),
-        path.join(getMediaStorageDir(), 'numbers-lock-config.json'),
-      ];
-      let cfgPath: string | null = null;
-      for (const p of searchPaths) {
-        if (fs.existsSync(p)) {
-          cfgPath = p;
-          break;
+    let best = empty;
+    let bestTs = -1;
+    for (const dir of getAllMediaCandidateDirs()) {
+      try {
+        const cfgPath = path.join(dir, 'numbers-lock-config.json');
+        if (!fs.existsSync(cfgPath)) continue;
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Partial<ServerNumbersLockConfig>;
+        const updatedAt =
+          typeof parsed.updatedAt === 'string' && parsed.updatedAt
+            ? parsed.updatedAt
+            : new Date(0).toISOString();
+        const ts = Date.parse(updatedAt) || 0;
+        if (ts >= bestTs) {
+          bestTs = ts;
+          best = {
+            locked: Boolean(parsed.locked),
+            message:
+              typeof parsed.message === 'string' && parsed.message.trim()
+                ? parsed.message.trim().slice(0, 180)
+                : DEFAULT_NUMBERS_LOCK_MESSAGE,
+            updatedAt,
+            updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : null,
+          };
         }
+      } catch {
+        // try next dir
       }
-      if (!cfgPath) return empty;
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Partial<ServerNumbersLockConfig>;
-      return {
-        locked: Boolean(parsed.locked),
-        message:
-          typeof parsed.message === 'string' && parsed.message.trim()
-            ? parsed.message.trim().slice(0, 180)
-            : DEFAULT_NUMBERS_LOCK_MESSAGE,
-        updatedAt:
-          typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
-        updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : null,
-      };
-    } catch {
-      return empty;
     }
+    return best;
   }
 
   let numbersLockConfig: ServerNumbersLockConfig = loadInitialNumbersLockConfig();
@@ -3497,108 +3522,159 @@ export function createApiApp() {
       updatedAt: new Date(0).toISOString(),
       slots: [null, null, null],
     };
-    try {
-      const searchPaths = [
-        path.join(process.cwd(), 'public', 'backgrounds', 'global-bg-config.json'),
-        path.join(process.cwd(), '.veribox-media', 'global-bg-config.json'),
-        path.join(getMediaStorageDir(), 'global-bg-config.json'),
-      ];
-      let cfgPath: string | null = null;
-      for (const p of searchPaths) {
-        if (fs.existsSync(p)) {
-          cfgPath = p;
-          break;
-        }
-      }
-      if (!cfgPath) return empty;
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Partial<ServerGlobalBackgroundConfig>;
-      const slots: [
-        ServerGlobalBackgroundSlot | null,
-        ServerGlobalBackgroundSlot | null,
-        ServerGlobalBackgroundSlot | null
-      ] = [null, null, null];
-      if (Array.isArray(parsed.slots)) {
-        for (let i = 0; i < 3; i += 1) {
-          const item = parsed.slots[i];
-          if (item && typeof item === 'object' && item.id && item.url) {
-            slots[i] = {
-              slot: i as 0 | 1 | 2,
-              id: String(item.id),
-              url: String(item.url),
-              remoteUrl: item.remoteUrl ? String(item.remoteUrl) : null,
-              storagePath: item.storagePath ? String(item.storagePath) : null,
-              localFileName: item.localFileName ? String(item.localFileName) : null,
-              type: item.type === 'image' ? 'image' : 'video',
-              mimeType: String(item.mimeType || 'video/mp4'),
-              name: String(item.name || `Slot ${i + 1}`),
-              sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : undefined,
-              uploadedAt: String(item.uploadedAt || new Date().toISOString()),
-            };
+    let best = empty;
+    let bestTs = -1;
+    for (const dir of getAllMediaCandidateDirs()) {
+      try {
+        const cfgPath = path.join(dir, 'global-bg-config.json');
+        if (!fs.existsSync(cfgPath)) continue;
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Partial<ServerGlobalBackgroundConfig>;
+        const slots: [
+          ServerGlobalBackgroundSlot | null,
+          ServerGlobalBackgroundSlot | null,
+          ServerGlobalBackgroundSlot | null
+        ] = [null, null, null];
+        if (Array.isArray(parsed.slots)) {
+          for (let i = 0; i < 3; i += 1) {
+            const item = parsed.slots[i];
+            if (item && typeof item === 'object' && item.id && item.url) {
+              slots[i] = {
+                slot: i as 0 | 1 | 2,
+                id: String(item.id),
+                url: String(item.url),
+                remoteUrl: item.remoteUrl ? String(item.remoteUrl) : null,
+                storagePath: item.storagePath ? String(item.storagePath) : null,
+                localFileName: item.localFileName ? String(item.localFileName) : null,
+                type: item.type === 'image' ? 'image' : 'video',
+                mimeType: String(item.mimeType || 'video/mp4'),
+                name: String(item.name || `Slot ${i + 1}`),
+                sizeBytes: typeof item.sizeBytes === 'number' ? item.sizeBytes : undefined,
+                uploadedAt: String(item.uploadedAt || new Date().toISOString()),
+              };
+            }
           }
         }
+        const updatedAt =
+          typeof parsed.updatedAt === 'string' && parsed.updatedAt
+            ? parsed.updatedAt
+            : new Date(0).toISOString();
+        const ts = Date.parse(updatedAt) || 0;
+        if (ts >= bestTs) {
+          bestTs = ts;
+          const hasPopulated = slots.some(Boolean);
+          best = {
+            enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : hasPopulated,
+            intervalMinutes:
+              typeof parsed.intervalMinutes === 'number' && parsed.intervalMinutes >= 1
+                ? Math.min(1440, Math.round(parsed.intervalMinutes))
+                : 20,
+            startedAt:
+              typeof parsed.startedAt === 'number' && parsed.startedAt > 0
+                ? parsed.startedAt
+                : Date.now(),
+            updatedAt,
+            slots,
+          };
+        }
+      } catch {
+        // try next dir
       }
-      const hasPopulated = slots.some(Boolean);
-      return {
-        enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : hasPopulated,
-        intervalMinutes:
-          typeof parsed.intervalMinutes === 'number' && parsed.intervalMinutes >= 1
-            ? Math.min(1440, Math.round(parsed.intervalMinutes))
-            : 20,
-        startedAt:
-          typeof parsed.startedAt === 'number' && parsed.startedAt > 0
-            ? parsed.startedAt
-            : Date.now(),
-        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
-        slots,
-      };
-    } catch {
-      return empty;
     }
+    return best;
   }
 
   let globalBackgroundConfig: ServerGlobalBackgroundConfig = loadInitialGlobalBgConfig();
 
+  async function upsertUserModerationMetaRow(
+    sb: SupabaseClient | null,
+    row: {
+      user_id: string;
+      email: string | null;
+      status: string;
+      reason: string;
+      updated_by: string;
+      updated_at: string;
+    },
+    callerJwt?: string | null
+  ): Promise<{ ok: boolean; error?: string | null }> {
+    const clients: SupabaseClient[] = [];
+    if (sb) clients.push(sb);
+    const userScoped = getSupabaseUserScopedClient(callerJwt);
+    if (userScoped) clients.push(userScoped);
+    if (clients.length === 0) {
+      return { ok: false, error: 'Supabase unavailable' };
+    }
+    let lastErr: string | null = null;
+    for (const client of clients) {
+      try {
+        const res = await withTimeoutPromise(
+          client.from('user_moderation').upsert(row, { onConflict: 'user_id' }),
+          4500,
+          { error: { message: 'Supabase upsert timed out' } } as { error: { message?: string } | null }
+        );
+        if (!res.error) {
+          return { ok: true, error: null };
+        }
+        lastErr = res.error.message || 'Supabase upsert failed';
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : 'Supabase upsert exception';
+      }
+    }
+    return { ok: false, error: lastErr };
+  }
+
   async function persistGlobalBgConfig(
     sb: SupabaseClient | null,
-    updatedBy?: string | null
-  ): Promise<void> {
-    try {
-      const targetPaths = [
-        path.join(process.cwd(), 'public', 'backgrounds', 'global-bg-config.json'),
-        path.join(process.cwd(), '.veribox-media', 'global-bg-config.json'),
-        path.join(getMediaStorageDir(), 'global-bg-config.json'),
-      ];
-      for (const p of targetPaths) {
-        try {
-          fs.mkdirSync(path.dirname(p), { recursive: true });
-          fs.writeFileSync(p, JSON.stringify(globalBackgroundConfig, null, 2), 'utf8');
-        } catch {
-          // non-blocking
-        }
-      }
-    } catch {
-      // non-blocking
-    }
-
-    if (sb) {
+    updatedBy?: string | null,
+    callerJwt?: string | null
+  ): Promise<{ dbPersisted: boolean; dbError: string | null }> {
+    const targetDirs = Array.from(
+      new Set([
+        getMediaStorageDir(),
+        path.join(process.cwd(), '.veribox-media'),
+        '/tmp/veribox-media',
+      ])
+    );
+    for (const dir of targetDirs) {
       try {
-        await sb.from('user_moderation').upsert(
-          {
-            user_id: 'global_bg:config',
-            email: null,
-            status: 'meta',
-            reason: JSON.stringify(globalBackgroundConfig),
-            updated_by: updatedBy || OWNER_ADMIN_EMAIL,
-            updated_at: globalBackgroundConfig.updatedAt,
-          },
-          { onConflict: 'user_id' }
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(
+          path.join(dir, 'global-bg-config.json'),
+          JSON.stringify(globalBackgroundConfig, null, 2),
+          'utf8'
         );
       } catch {
         // non-blocking
       }
     }
+    // Overwrite public/backgrounds copy only if it already exists so stale files cannot linger
+    try {
+      const pubCfg = path.join(process.cwd(), 'public', 'backgrounds', 'global-bg-config.json');
+      if (fs.existsSync(pubCfg)) {
+        fs.writeFileSync(pubCfg, JSON.stringify(globalBackgroundConfig, null, 2), 'utf8');
+      }
+    } catch {
+      // non-blocking
+    }
+
+    const dbRes = await upsertUserModerationMetaRow(
+      sb,
+      {
+        user_id: 'global_bg:config',
+        email: null,
+        status: 'meta',
+        reason: JSON.stringify(globalBackgroundConfig),
+        updated_by: updatedBy || PRIMARY_OWNER_ADMIN_EMAIL,
+        updated_at: globalBackgroundConfig.updatedAt,
+      },
+      callerJwt
+    );
+    if (!dbRes.ok && dbRes.error) {
+      console.warn('[GlobalBG] DB config upsert error:', dbRes.error);
+    }
 
     globalBgEmitter.emit('update', getPublicGlobalBgConfig());
+    return { dbPersisted: dbRes.ok, dbError: dbRes.error || null };
   }
 
   async function ensureGlobalMediaBucket(sb: SupabaseClient): Promise<boolean> {
@@ -3631,7 +3707,11 @@ export function createApiApp() {
   async function deleteGlobalBgSlotBinaryFromDb(sb: SupabaseClient | null, slotNum: number): Promise<void> {
     if (!sb) return;
     try {
-      await sb.from('user_moderation').delete().like('user_id', `global_bg:media:${slotNum}:%`);
+      await withTimeoutPromise(
+        sb.from('user_moderation').delete().like('user_id', `global_bg:media:${slotNum}:%`),
+        4000,
+        null
+      );
     } catch {
       // non-blocking
     }
@@ -3643,9 +3723,10 @@ export function createApiApp() {
     mediaId: string,
     mimeType: string,
     buf: Buffer,
-    updatedBy?: string | null
+    updatedBy?: string | null,
+    callerJwt?: string | null
   ): Promise<{ ok: boolean; error?: string }> {
-    if (!sb) return { ok: false, error: 'Supabase unavailable' };
+    if (!sb && !callerJwt) return { ok: false, error: 'Supabase unavailable' };
     if (buf.length > GLOBAL_MEDIA_DB_MAX_BYTES) {
       return { ok: false, error: 'File exceeds DB chunk backup threshold' };
     }
@@ -3653,30 +3734,41 @@ export function createApiApp() {
       await deleteGlobalBgSlotBinaryFromDb(sb, slotNum);
       const totalChunks = Math.max(1, Math.ceil(buf.length / GLOBAL_MEDIA_DB_CHUNK_BYTES));
       const nowIso = new Date().toISOString();
-      const actor = updatedBy || OWNER_ADMIN_EMAIL;
+      const actor = updatedBy || PRIMARY_OWNER_ADMIN_EMAIL;
 
-      for (let idx = 0; idx < totalChunks; idx += 1) {
-        const start = idx * GLOBAL_MEDIA_DB_CHUNK_BYTES;
-        const end = Math.min(buf.length, start + GLOBAL_MEDIA_DB_CHUNK_BYTES);
-        const chunkB64 = buf.subarray(start, end).toString('base64');
-        const { error: chunkErr } = await sb.from('user_moderation').upsert(
-          {
-            user_id: `global_bg:media:${slotNum}:p:${idx}`,
-            email: null,
-            status: 'meta',
-            reason: chunkB64,
-            updated_by: actor,
-            updated_at: nowIso,
-          },
-          { onConflict: 'user_id' }
-        );
-        if (chunkErr) {
-          console.warn(`[GlobalBG] DB chunk ${idx} upsert error:`, chunkErr.message);
-          return { ok: false, error: chunkErr.message };
+      const BATCH_SIZE = 5;
+      for (let batchStart = 0; batchStart < totalChunks; batchStart += BATCH_SIZE) {
+        const batchEnd = Math.min(totalChunks, batchStart + BATCH_SIZE);
+        const promises: Promise<{ ok: boolean; error?: string | null }>[] = [];
+        for (let idx = batchStart; idx < batchEnd; idx += 1) {
+          const start = idx * GLOBAL_MEDIA_DB_CHUNK_BYTES;
+          const end = Math.min(buf.length, start + GLOBAL_MEDIA_DB_CHUNK_BYTES);
+          const chunkB64 = buf.subarray(start, end).toString('base64');
+          promises.push(
+            upsertUserModerationMetaRow(
+              sb,
+              {
+                user_id: `global_bg:media:${slotNum}:p:${idx}`,
+                email: null,
+                status: 'meta',
+                reason: chunkB64,
+                updated_by: actor,
+                updated_at: nowIso,
+              },
+              callerJwt
+            )
+          );
+        }
+        const results = await Promise.all(promises);
+        const failed = results.find((r) => !r.ok);
+        if (failed) {
+          console.warn('[GlobalBG] DB chunk batch upsert error:', failed.error);
+          return { ok: false, error: failed.error || 'DB chunk upsert failed' };
         }
       }
 
-      const { error: metaErr } = await sb.from('user_moderation').upsert(
+      const metaRes = await upsertUserModerationMetaRow(
+        sb,
         {
           user_id: `global_bg:media:${slotNum}:meta`,
           email: null,
@@ -3691,11 +3783,11 @@ export function createApiApp() {
           updated_by: actor,
           updated_at: nowIso,
         },
-        { onConflict: 'user_id' }
+        callerJwt
       );
-      if (metaErr) {
-        console.warn('[GlobalBG] DB media meta upsert error:', metaErr.message);
-        return { ok: false, error: metaErr.message };
+      if (!metaRes.ok) {
+        console.warn('[GlobalBG] DB media meta upsert error:', metaRes.error);
+        return { ok: false, error: metaRes.error || 'DB meta upsert failed' };
       }
 
       return { ok: true };
@@ -3833,35 +3925,56 @@ export function createApiApp() {
 
   async function persistNumbersLockConfig(
     sb: SupabaseClient | null,
-    updatedBy?: string | null
-  ): Promise<void> {
-    try {
-      const cfgPath = path.join(getMediaStorageDir(), 'numbers-lock-config.json');
-      fs.writeFileSync(cfgPath, JSON.stringify(numbersLockConfig, null, 2), 'utf8');
-    } catch {
-      // non-blocking
-    }
-
-    if (sb) {
+    updatedBy?: string | null,
+    callerJwt?: string | null
+  ): Promise<{ dbPersisted: boolean; dbError: string | null }> {
+    const targetDirs = Array.from(
+      new Set([
+        getMediaStorageDir(),
+        path.join(process.cwd(), '.veribox-media'),
+        '/tmp/veribox-media',
+      ])
+    );
+    for (const dir of targetDirs) {
       try {
-        await sb.from('user_moderation').upsert(
-          {
-            user_id: 'numbers_lock:config',
-            email: null,
-            status: 'meta',
-            reason: JSON.stringify(numbersLockConfig),
-            updated_by: updatedBy || OWNER_ADMIN_EMAIL,
-            updated_at: numbersLockConfig.updatedAt,
-          },
-          { onConflict: 'user_id' }
+        fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(
+          path.join(dir, 'numbers-lock-config.json'),
+          JSON.stringify(numbersLockConfig, null, 2),
+          'utf8'
         );
       } catch {
         // non-blocking
       }
     }
+    try {
+      const pubCfg = path.join(process.cwd(), 'public', 'backgrounds', 'numbers-lock-config.json');
+      if (fs.existsSync(pubCfg)) {
+        fs.writeFileSync(pubCfg, JSON.stringify(numbersLockConfig, null, 2), 'utf8');
+      }
+    } catch {
+      // non-blocking
+    }
+
+    const dbRes = await upsertUserModerationMetaRow(
+      sb,
+      {
+        user_id: 'numbers_lock:config',
+        email: null,
+        status: 'meta',
+        reason: JSON.stringify(numbersLockConfig),
+        updated_by: updatedBy || PRIMARY_OWNER_ADMIN_EMAIL,
+        updated_at: numbersLockConfig.updatedAt,
+      },
+      callerJwt
+    );
+    if (!dbRes.ok && dbRes.error) {
+      console.warn('[NumbersLock] DB config upsert error:', dbRes.error);
+    }
 
     globalBgEmitter.emit('numbers_lock', numbersLockConfig);
     globalBgEmitter.emit('update', getPublicGlobalBgConfig());
+    return { dbPersisted: dbRes.ok, dbError: dbRes.error || null };
   }
 
   type ServerWallpaperPlanTier = 'standard' | 'video' | 'pro';
@@ -4195,9 +4308,7 @@ export function createApiApp() {
     email: string | null
   ) {
     const serverNow = Date.now();
-    const isOwnerBypass = Boolean(
-      email && email.trim().toLowerCase() === OWNER_ADMIN_EMAIL
-    );
+    const isOwnerBypass = isOwnerAdminEmail(email);
     const sub = userId ? wallpaperSubscriptionsMap.get(userId) || null : null;
     const expiresMs = sub?.expiresAt ? Date.parse(sub.expiresAt) : 0;
     const active = Boolean(sub && Number.isFinite(expiresMs) && expiresMs > serverNow);
@@ -4480,7 +4591,7 @@ export function createApiApp() {
     userId: string | null | undefined,
     email: string | null | undefined
   ): boolean {
-    if (email && email.trim().toLowerCase() === OWNER_ADMIN_EMAIL) return true;
+    if (isOwnerAdminEmail(email)) return true;
     const cleanUid = userId ? userId.trim() : '';
     const sub = cleanUid ? emailCreatorSubscriptionsMap.get(cleanUid) || null : null;
     const expiresMs = sub?.expiresAt ? Date.parse(sub.expiresAt) : 0;
@@ -4493,9 +4604,7 @@ export function createApiApp() {
     usdToNgnRate: number
   ) {
     const serverNow = Date.now();
-    const isOwnerBypass = Boolean(
-      email && email.trim().toLowerCase() === OWNER_ADMIN_EMAIL
-    );
+    const isOwnerBypass = isOwnerAdminEmail(email);
     const sub = userId ? emailCreatorSubscriptionsMap.get(userId) || null : null;
     const expiresMs = sub?.expiresAt ? Date.parse(sub.expiresAt) : 0;
     const active = Boolean(sub && Number.isFinite(expiresMs) && expiresMs > serverNow);
@@ -4904,7 +5013,7 @@ export function createApiApp() {
     email: string | null
   ) {
     const serverNow = Date.now();
-    const isOwner = Boolean(email && email.trim().toLowerCase() === OWNER_ADMIN_EMAIL);
+    const isOwner = isOwnerAdminEmail(email);
     const rawSub = userId ? verifiedBadgesMap.get(userId) || null : null;
     const sub = rawSub ? normalizeServerBadgeSubscription(rawSub) : null;
 
@@ -5523,7 +5632,7 @@ export function createApiApp() {
       keys.push(userId, `badge_sub:${userId}`, `wallpaper_sub:${userId}`, `email_pass:${userId}`);
     }
     const cleanEmail = email ? email.trim().toLowerCase() : '';
-    if (cleanEmail && cleanEmail !== OWNER_ADMIN_EMAIL) {
+    if (cleanEmail && !isOwnerAdminEmail(cleanEmail)) {
       keys.push(`email:${cleanEmail}`);
     }
     if (keys.length === 0) return;
@@ -5615,7 +5724,7 @@ export function createApiApp() {
           continue;
         }
 
-        if (cleanEmail === OWNER_ADMIN_EMAIL || rowEmail === OWNER_ADMIN_EMAIL) continue;
+        if (isOwnerAdminEmail(cleanEmail) || isOwnerAdminEmail(rowEmail)) continue;
 
         if (uid.startsWith('email:')) {
           const emVal = (uid.slice(6) || rowEmail).trim().toLowerCase();
@@ -6010,7 +6119,7 @@ export function createApiApp() {
           continue;
         }
 
-        if (email === OWNER_ADMIN_EMAIL) continue;
+        if (isOwnerAdminEmail(email)) continue;
 
         if (uid.startsWith('ip:')) {
           const ipVal = uid.slice(3).trim();
@@ -6279,7 +6388,7 @@ export function createApiApp() {
 
   async function isVerifiedOwnerAdminCaller(req: express.Request): Promise<boolean> {
     const user = await getVerifiedSupabaseBearerUser(req);
-    return Boolean(user && user.email === OWNER_ADMIN_EMAIL);
+    return Boolean(user && isOwnerAdminEmail(user.email));
   }
 
   interface AccountSecurityTelemetry {
@@ -7050,7 +7159,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
   }> {
     await hydrateModerationFromDb(forceFresh);
     const user = await getVerifiedSupabaseBearerUser(req);
-    if (user && user.email === OWNER_ADMIN_EMAIL) {
+    if (user && isOwnerAdminEmail(user.email)) {
       const ownerBadge = buildVerifiedBadgeStatusResponse(user.id, user.email);
       return {
         ownerUnlimited: true,
@@ -7087,7 +7196,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
 
     let lookedUpAccountStatus: string | null = user?.accountStatus || null;
     let lookedUpBannedUntil: string | null = user?.bannedUntil || null;
-    if (!user && checkEmail && checkEmail !== OWNER_ADMIN_EMAIL) {
+    if (!user && checkEmail && !isOwnerAdminEmail(checkEmail)) {
       // Also resolve Supabase user record by email so signed-out login attempts still catch bans/suspensions/verification accurately
       const byEmail = await findSupabaseUserByEmail(checkEmail);
       if (byEmail) {
@@ -7124,7 +7233,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       strict = true;
       matchType = 'ip';
       bannedAt = ipBan.createdAt;
-    } else if (checkEmail && checkEmail !== OWNER_ADMIN_EMAIL && bannedEmailsSet.has(checkEmail)) {
+    } else if (checkEmail && !isOwnerAdminEmail(checkEmail) && bannedEmailsSet.has(checkEmail)) {
       const emBan = bannedEmailsSet.get(checkEmail)!;
       blocked = true;
       effStatus = 'banned';
@@ -7147,7 +7256,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       }
     }
 
-    if (!blocked && checkEmail !== OWNER_ADMIN_EMAIL) {
+    if (!blocked && !isOwnerAdminEmail(checkEmail)) {
       const isTimeBanned = lookedUpBannedUntil ? Date.parse(lookedUpBannedUntil) > Date.now() : false;
       const metaStatus = (lookedUpAccountStatus || 'active') as ModerationStatusValue;
       if (isTimeBanned || ['banned', 'suspended', 'restricted'].includes(metaStatus)) {
@@ -9441,7 +9550,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       const ownerMatches = Boolean(
         verifiedUser &&
           ((reg.ownerUserId && verifiedUser.id === reg.ownerUserId) ||
-            verifiedUser.email === OWNER_ADMIN_EMAIL)
+            isOwnerAdminEmail(verifiedUser.email))
       );
       if (!tokenMatches && !ownerMatches) {
         return null;
@@ -9449,7 +9558,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       return { address: reg.address, mailboxId: reg.id };
     }
 
-    if (verifiedUser && verifiedUser.email === OWNER_ADMIN_EMAIL) {
+    if (verifiedUser && isOwnerAdminEmail(verifiedUser.email)) {
       return { address: emailAddress, mailboxId: null };
     }
 
@@ -9655,7 +9764,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
     const verifiedSupabaseUser = await getVerifiedSupabaseBearerUser(req);
     const isOwner = Boolean(
       callerMod.ownerUnlimited ||
-        (verifiedSupabaseUser && verifiedSupabaseUser.email === OWNER_ADMIN_EMAIL)
+        (verifiedSupabaseUser && isOwnerAdminEmail(verifiedSupabaseUser.email))
     );
 
     if (!verifiedMailbox && !isOwner) {
@@ -9794,12 +9903,12 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
   });
 
   // ==========================================
-  // Owner-Only Admin Diagnostics (preciousddkid@gmail.com)
+  // Owner-Only Admin Endpoints
   // ==========================================
   async function verifyOwnerAdminRequest(
     req: express.Request,
     res: express.Response
-  ): Promise<{ email: string; supabase: SupabaseClient } | null> {
+  ): Promise<{ email: string; supabase: SupabaseClient; jwt: string } | null> {
     const authHeader = req.headers.authorization || '';
     const jwt = authHeader.replace(/^Bearer\s+/i, '').trim();
     if (!jwt) {
@@ -9820,11 +9929,11 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
         return null;
       }
       const userEmail = (data.user.email || '').trim().toLowerCase();
-      if (userEmail !== OWNER_ADMIN_EMAIL) {
+      if (!isOwnerAdminEmail(userEmail)) {
         res.status(403).json({ error: 'Forbidden: Owner admin access required' });
         return null;
       }
-      return { email: userEmail, supabase: sb };
+      return { email: userEmail, supabase: sb, jwt };
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to verify admin token' });
       return null;
@@ -11768,7 +11877,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
         return;
       }
       const targetEmail = (targetLookup.user.email || '').trim().toLowerCase();
-      if (targetEmail === OWNER_ADMIN_EMAIL && ['restrict', 'suspend', 'ban'].includes(action)) {
+      if (isOwnerAdminEmail(targetEmail) && ['restrict', 'suspend', 'ban'].includes(action)) {
         res.status(400).json({ error: 'Cannot restrict, suspend, or ban the owner account.' });
         return;
       }
@@ -12029,7 +12138,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
         res.status(400).json({ error: 'Enter a valid email address.' });
         return;
       }
-      if (targetValue === OWNER_ADMIN_EMAIL) {
+      if (isOwnerAdminEmail(targetValue)) {
         res.status(400).json({ error: 'Cannot ban the owner account.' });
         return;
       }
@@ -12278,7 +12387,7 @@ Evaluate if the appeal is coherent, non-abusive, and safe to unlock as a verifie
       }
 
       const snapshots = (usersResult.data?.users || [])
-        .filter((u) => (u.email || '').trim().toLowerCase() !== OWNER_ADMIN_EMAIL)
+        .filter((u) => !isOwnerAdminEmail(u.email))
         .slice(0, 60)
         .map((u) => {
           const dep = depMap.get(u.id) || { deposited: 0, failed: 0 };
@@ -12418,7 +12527,8 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     aiReviewWaitHours = Math.round(hours);
 
     try {
-      await sb.from('user_moderation').upsert(
+      await upsertUserModerationMetaRow(
+        sb,
         {
           user_id: 'ai_settings:config',
           email: null,
@@ -12427,7 +12537,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           updated_by: verified.email,
           updated_at: new Date().toISOString(),
         },
-        { onConflict: 'user_id' }
+        verified.jwt
       );
     } catch {
       // non-blocking
@@ -12440,7 +12550,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   app.get('/api/admin/android-apk-config', async (req, res) => {
     const verified = await verifyOwnerAdminRequest(req, res);
     if (!verified) return;
-    await hydrateModerationFromDb(true);
+    await hydrateModerationFromDb(false);
     res.json({
       packageName: androidApkConfig.packageName,
       sha256Fingerprints: androidApkConfig.sha256Fingerprints,
@@ -12490,7 +12600,8 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     };
 
     try {
-      await sb.from('user_moderation').upsert(
+      await upsertUserModerationMetaRow(
+        sb,
         {
           user_id: 'android_apk:config',
           email: null,
@@ -12499,7 +12610,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           updated_by: verified.email,
           updated_at: new Date().toISOString(),
         },
-        { onConflict: 'user_id' }
+        verified.jwt
       );
     } catch {
       // non-blocking
@@ -12539,7 +12650,8 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     };
 
     try {
-      await sb.from('user_moderation').upsert(
+      await upsertUserModerationMetaRow(
+        sb,
         {
           user_id: 'app_release:latest',
           email: null,
@@ -12548,7 +12660,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
           updated_by: verified.email,
           updated_at: releasedAt,
         },
-        { onConflict: 'user_id' }
+        verified.jwt
       );
     } catch {
       // non-blocking
@@ -12577,7 +12689,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   // Public: Read Owner's Global 3-Slot Background Broadcast Config
   app.get('/api/background/global', async (_req, res) => {
     await hydrateModerationFromDb(false);
-    await syncAllGlobalMediaFilesFromCloud();
+    void syncAllGlobalMediaFilesFromCloud().catch(() => {});
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json(getPublicGlobalBgConfig());
   });
@@ -12585,7 +12697,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   // Public Real-Time SSE Stream: Instant updates to every connected user when owner edits/toggles 3 videos
   app.get('/api/background/stream', async (req, res) => {
     await hydrateModerationFromDb(false);
-    await syncAllGlobalMediaFilesFromCloud();
+    void syncAllGlobalMediaFilesFromCloud().catch(() => {});
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Connection', 'keep-alive');
@@ -12661,7 +12773,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     await hydrateUserSubAndModerationFromDb(caller.id, caller.email);
     const clientIp = getRequestClientIp(req);
     if (
-      caller.email !== OWNER_ADMIN_EMAIL &&
+      !isOwnerAdminEmail(caller.email) &&
       ((clientIp && bannedIpsSet.has(clientIp)) ||
         bannedEmailsSet.has(caller.email) ||
         strictModerationUserMap.has(caller.id))
@@ -12963,7 +13075,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     await hydrateUserSubAndModerationFromDb(caller.id, caller.email);
     const clientIp = getRequestClientIp(req);
     if (
-      caller.email !== OWNER_ADMIN_EMAIL &&
+      !isOwnerAdminEmail(caller.email) &&
       ((clientIp && bannedIpsSet.has(clientIp)) ||
         bannedEmailsSet.has(caller.email) ||
         strictModerationUserMap.has(caller.id))
@@ -13293,7 +13405,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     await hydrateUserSubAndModerationFromDb(caller.id, caller.email);
     const clientIp = getRequestClientIp(req);
     if (
-      caller.email !== OWNER_ADMIN_EMAIL &&
+      !isOwnerAdminEmail(caller.email) &&
       ((clientIp && bannedIpsSet.has(clientIp)) ||
         bannedEmailsSet.has(caller.email) ||
         strictModerationUserMap.has(caller.id))
@@ -13560,13 +13672,15 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
   // Public Media Stream with full HTTP Byte-Range (206 Partial Content) for lag-free video playback
   app.get('/api/background/media/:slot/:mediaId', async (req, res) => {
-    await hydrateModerationFromDb(false);
     const slotNum = Number(req.params.slot);
     const mediaId = String(req.params.mediaId || '').trim();
     if (![0, 1, 2].includes(slotNum) || !mediaId) {
       res.setHeader('Cache-Control', 'no-store');
       res.status(404).end();
       return;
+    }
+    if (!globalBackgroundConfig.slots[slotNum] || globalBackgroundConfig.slots[slotNum]?.id !== mediaId) {
+      await hydrateModerationFromDb(false);
     }
 
     const slotEntry = globalBackgroundConfig.slots[slotNum];
@@ -13579,6 +13693,8 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     const rawMimeType = slotEntry.mimeType || (slotEntry.type === 'image' ? 'image/png' : 'video/mp4');
     const mimeType =
       req.query.compat === 'mp4' && slotEntry.type === 'video' ? 'video/mp4' : rawMimeType;
+
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
 
     const sendBufferWithRange = (buf: Buffer) => {
       const totalSize = buf.length;
@@ -13690,44 +13806,49 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     res.status(404).end();
   });
 
-  // Owner Dashboard: Upload Video or Picture to Global Slot 1, 2, or 3
-  app.post('/api/admin/global-background/upload', async (req, res) => {
-    const verified = await verifyOwnerAdminRequest(req, res);
-    if (!verified) return;
-    await hydrateModerationFromDb(true);
+  const UPLOAD_CHUNK_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
+  const MAX_GLOBAL_MEDIA_BYTES = 100 * 1024 * 1024;
+
+  function getTmpUploadDirForId(uploadId: string): string {
+    const baseRoot = path.resolve(getMediaStorageDir(), 'tmp-uploads');
+    const resolved = path.resolve(baseRoot, uploadId);
+    if (!resolved.startsWith(`${baseRoot}${path.sep}`)) {
+      throw new Error('Invalid upload directory');
+    }
+    return resolved;
+  }
+
+  async function saveUploadedGlobalBgMedia(params: {
+    slotNum: 0 | 1 | 2;
+    bodyBuf: Buffer;
+    rawMime: string;
+    headerMediaType: string;
+    decodedName: string;
+    autoEnable: boolean;
+    verified: { email: string; supabase: SupabaseClient; jwt: string };
+  }): Promise<{ ok: boolean; status?: number; error?: string; persistedCloud?: boolean; config?: ReturnType<typeof getPublicGlobalBgConfig> }> {
+    const { slotNum, bodyBuf, rawMime, headerMediaType, decodedName, autoEnable, verified } = params;
     const sb = verified.supabase;
 
-    const rawSlot = req.headers['x-slot-index'] ?? req.query.slot;
-    const slotNum = Number(rawSlot);
-    if (![0, 1, 2].includes(slotNum)) {
-      res.status(400).json({ error: 'Slot index must be 0, 1, or 2.' });
-      return;
-    }
-
-    const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
     if (bodyBuf.length === 0) {
-      res.status(400).json({ error: 'Uploaded media file is empty.' });
-      return;
+      return { ok: false, status: 400, error: 'Uploaded media file is empty.' };
+    }
+    if (bodyBuf.length > MAX_GLOBAL_MEDIA_BYTES) {
+      return { ok: false, status: 413, error: 'Media file exceeds the 100MB limit.' };
     }
 
-    const rawMime = String(req.headers['content-type'] || 'application/octet-stream')
-      .split(';')[0]
-      .trim()
-      .toLowerCase();
-    const headerMediaType = String(req.headers['x-media-type'] || '').toLowerCase();
-    const isVideo = rawMime.startsWith('video/') || headerMediaType === 'video';
-    const isImage = rawMime.startsWith('image/') || headerMediaType === 'image';
+    const lowerName = decodedName.toLowerCase();
+    const isVideo =
+      rawMime.startsWith('video/') ||
+      headerMediaType === 'video' ||
+      /\.(mp4|mov|m4v|webm|3gp|mkv)$/i.test(lowerName);
+    const isImage =
+      rawMime.startsWith('image/') ||
+      headerMediaType === 'image' ||
+      /\.(png|jpe?g|webp|gif|bmp|heic|heif|avif|svg)$/i.test(lowerName);
+
     if (!isVideo && !isImage) {
-      res.status(400).json({ error: 'Only video or picture files are allowed.' });
-      return;
-    }
-
-    const rawNameHeader = String(req.headers['x-file-name'] || '');
-    let decodedName = `slot-${slotNum + 1}`;
-    try {
-      if (rawNameHeader) decodedName = decodeURIComponent(rawNameHeader).slice(0, 120);
-    } catch {
-      decodedName = rawNameHeader.slice(0, 120) || `slot-${slotNum + 1}`;
+      return { ok: false, status: 400, error: 'Only video or picture files are allowed.' };
     }
 
     const extMap: Record<string, string> = {
@@ -13748,7 +13869,6 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     const mediaId = `bg${slotNum}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const localFileName = `${mediaId}.${extFromMime}`;
 
-    // Clean up old file in this slot if present across all local directories
     const prevSlot = globalBackgroundConfig.slots[slotNum];
     if (prevSlot?.localFileName) {
       const prevName = path.basename(prevSlot.localFileName);
@@ -13764,63 +13884,80 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
 
     const writtenPath = writeGlobalBgFileToDisk(localFileName, bodyBuf);
     if (!writtenPath) {
-      res.status(500).json({ error: 'Failed to write uploaded media file on server disk.' });
-      return;
+      return { ok: false, status: 500, error: 'Failed to write uploaded media file on server disk.' };
     }
 
-    // 1) Supabase Storage upload (persists indefinitely across restarts/deploys)
+    // Run Supabase Storage upload + Postgres chunked backup in parallel with bounded timeouts
     let remoteUrl: string | null = null;
     let storagePath: string | null = null;
-    if (sb) {
+    let dbBackupOk = false;
+
+    const storageTask = (async () => {
+      if (!sb) return;
       try {
-        const bucketOk = await ensureGlobalMediaBucket(sb);
-        if (bucketOk) {
-          storagePath = `slots/${localFileName}`;
-          let uploadRes = await sb.storage
-            .from(GLOBAL_MEDIA_BUCKET)
-            .upload(storagePath, bodyBuf, {
-              contentType: normalizedMime,
+        const bucketOk = await withTimeoutPromise(ensureGlobalMediaBucket(sb), 3500, false);
+        if (!bucketOk) return;
+        const candidatePath = `slots/${localFileName}`;
+        let uploadRes = await withTimeoutPromise(
+          sb.storage.from(GLOBAL_MEDIA_BUCKET).upload(candidatePath, bodyBuf, {
+            contentType: normalizedMime,
+            upsert: true,
+          }),
+          8000,
+          { data: null, error: { message: 'Storage upload timed out' } }
+        );
+        if (uploadRes.error) {
+          uploadRes = await withTimeoutPromise(
+            sb.storage.from(GLOBAL_MEDIA_BUCKET).upload(candidatePath, bodyBuf, {
+              contentType: isVideo ? 'video/mp4' : 'image/png',
               upsert: true,
-            });
-          if (uploadRes.error) {
-            uploadRes = await sb.storage
-              .from(GLOBAL_MEDIA_BUCKET)
-              .upload(storagePath, bodyBuf, {
-                contentType: isVideo ? 'video/mp4' : 'image/png',
-                upsert: true,
-              });
+            }),
+            6000,
+            { data: null, error: { message: 'Fallback storage upload timed out' } }
+          );
+        }
+        if (!uploadRes.error) {
+          storagePath = candidatePath;
+          const { data: pubData } = sb.storage.from(GLOBAL_MEDIA_BUCKET).getPublicUrl(candidatePath);
+          if (pubData?.publicUrl) {
+            remoteUrl = pubData.publicUrl;
           }
-          if (!uploadRes.error) {
-            const { data: pubData } = sb.storage.from(GLOBAL_MEDIA_BUCKET).getPublicUrl(storagePath);
-            if (pubData?.publicUrl) {
-              remoteUrl = pubData.publicUrl;
-            }
-          } else {
-            console.warn('[GlobalBG] Supabase Storage upload error:', uploadRes.error.message);
-            storagePath = null;
-          }
-          if (prevSlot?.storagePath) {
-            await sb.storage.from(GLOBAL_MEDIA_BUCKET).remove([prevSlot.storagePath]).catch(() => {});
-          }
+        } else {
+          console.warn('[GlobalBG] Supabase Storage upload error:', uploadRes.error.message);
+        }
+        if (prevSlot?.storagePath) {
+          void sb.storage.from(GLOBAL_MEDIA_BUCKET).remove([prevSlot.storagePath]).catch(() => {});
         }
       } catch (err) {
         console.warn('[GlobalBG] Storage upload exception:', err instanceof Error ? err.message : err);
       }
-    }
+    })();
 
-    // 2) Permanent Postgres Chunked Backup in user_moderation (guarantees zero 404s forever even without Storage)
-    const dbBackup = await persistGlobalBgSlotBinaryToDb(
-      sb,
-      slotNum,
-      mediaId,
-      normalizedMime,
-      bodyBuf,
-      verified.email
-    );
+    const dbChunkPromise =
+      bodyBuf.length <= 15 * 1024 * 1024
+        ? withTimeoutPromise(
+            persistGlobalBgSlotBinaryToDb(
+              sb,
+              slotNum,
+              mediaId,
+              normalizedMime,
+              bodyBuf,
+              verified.email,
+              verified.jwt
+            ),
+            7000,
+            { ok: false, error: 'DB chunk backup timed out' }
+          )
+        : Promise.resolve({ ok: false, error: 'Large media stored via disk/storage' });
+
+    const [, dbRes] = await Promise.all([storageTask, dbChunkPromise]);
+    dbBackupOk = Boolean(dbRes?.ok);
 
     const nowIso = new Date().toISOString();
+    const wasEnabled = Boolean(globalBackgroundConfig.enabled);
+    const nextEnabled = autoEnable ? true : wasEnabled;
     globalBackgroundConfig.slots[slotNum] = {
-      slot: slotNum as 0 | 1 | 2,
+      slot: slotNum,
       id: mediaId,
       url: `/api/background/media/${slotNum}/${mediaId}`,
       remoteUrl,
@@ -13833,23 +13970,195 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       uploadedAt: nowIso,
       mediaMissing: false,
     };
+    globalBackgroundConfig.enabled = nextEnabled;
+    if (nextEnabled && !wasEnabled) {
+      globalBackgroundConfig.startedAt = Date.now();
+    }
     globalBackgroundConfig.updatedAt = nowIso;
+    moderationDbHydratedAt = Date.now();
 
-    await persistGlobalBgConfig(sb, verified.email);
+    await persistGlobalBgConfig(sb, verified.email, verified.jwt);
 
+    return {
+      ok: true,
+      persistedCloud: Boolean(remoteUrl || dbBackupOk),
+      config: getPublicGlobalBgConfig(),
+    };
+  }
+
+  // Owner Dashboard: Upload Video or Picture to Global Slot 1, 2, or 3 (direct fast upload)
+  app.post('/api/admin/global-background/upload', async (req, res) => {
+    const verified = await verifyOwnerAdminRequest(req, res);
+    if (!verified) return;
+
+    const rawSlot = req.headers['x-slot-index'] ?? req.query.slot;
+    const slotNum = Number(rawSlot);
+    if (![0, 1, 2].includes(slotNum)) {
+      res.status(400).json({ error: 'Slot index must be 0, 1, or 2.' });
+      return;
+    }
+
+    const bodyBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const rawMime = String(req.headers['content-type'] || 'application/octet-stream')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    const headerMediaType = String(req.headers['x-media-type'] || '').toLowerCase();
+    const rawNameHeader = String(req.headers['x-file-name'] || '');
+    let decodedName = `slot-${slotNum + 1}`;
+    try {
+      if (rawNameHeader) decodedName = path.basename(decodeURIComponent(rawNameHeader)).slice(0, 120);
+    } catch {
+      decodedName = path.basename(rawNameHeader).slice(0, 120) || `slot-${slotNum + 1}`;
+    }
+    const autoEnable = req.headers['x-auto-enable'] !== 'false';
+
+    const result = await saveUploadedGlobalBgMedia({
+      slotNum: slotNum as 0 | 1 | 2,
+      bodyBuf,
+      rawMime,
+      headerMediaType,
+      decodedName,
+      autoEnable,
+      verified,
+    });
+    if (!result.ok) {
+      res.status(result.status || 400).json({ error: result.error || 'Upload failed' });
+      return;
+    }
     res.json({
       ok: true,
-      persistedCloud: Boolean(remoteUrl || dbBackup.ok),
-      config: getPublicGlobalBgConfig(),
+      persistedCloud: result.persistedCloud,
+      config: result.config,
     });
+  });
+
+  // Owner Dashboard: Chunked binary part receiver (avoids proxy 4.5MB body limits on large videos)
+  app.post('/api/admin/global-background/upload-chunk', async (req, res) => {
+    const verified = await verifyOwnerAdminRequest(req, res);
+    if (!verified) return;
+
+    const uploadId = String(req.headers['x-upload-id'] || '').trim();
+    const chunkIndex = Number(req.headers['x-chunk-index']);
+    if (!UPLOAD_CHUNK_ID_REGEX.test(uploadId)) {
+      res.status(400).json({ error: 'Invalid chunk uploadId.' });
+      return;
+    }
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex > 200) {
+      res.status(400).json({ error: 'Invalid chunk index.' });
+      return;
+    }
+    const chunkBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (chunkBuf.length === 0) {
+      res.status(400).json({ error: 'Empty chunk payload.' });
+      return;
+    }
+
+    try {
+      const uploadDir = getTmpUploadDirForId(uploadId);
+      fs.mkdirSync(uploadDir, { recursive: true });
+      const partPath = path.join(uploadDir, `part-${String(chunkIndex).padStart(5, '0')}`);
+      fs.writeFileSync(partPath, chunkBuf);
+      res.json({ ok: true, uploadId, chunkIndex, bytes: chunkBuf.length });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to store upload chunk',
+      });
+    }
+  });
+
+  // Owner Dashboard: Finalize chunked upload & activate slot immediately
+  app.post('/api/admin/global-background/upload-complete', async (req, res) => {
+    const verified = await verifyOwnerAdminRequest(req, res);
+    if (!verified) return;
+
+    const uploadId = String(req.body?.uploadId || '').trim();
+    const slotNum = Number(req.body?.slot);
+    const totalChunks = Number(req.body?.totalChunks);
+    const rawMime = String(req.body?.mimeType || 'application/octet-stream')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    const headerMediaType = String(req.body?.mediaType || '').toLowerCase();
+    const decodedName = path.basename(String(req.body?.fileName || `slot-${slotNum + 1}`)).slice(0, 120);
+    const autoEnable = req.body?.autoEnable !== false;
+
+    if (!UPLOAD_CHUNK_ID_REGEX.test(uploadId)) {
+      res.status(400).json({ error: 'Invalid upload session ID.' });
+      return;
+    }
+    if (![0, 1, 2].includes(slotNum)) {
+      res.status(400).json({ error: 'Slot index must be 0, 1, or 2.' });
+      return;
+    }
+    if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 200) {
+      res.status(400).json({ error: 'Invalid total chunk count.' });
+      return;
+    }
+
+    let uploadDir: string;
+    try {
+      uploadDir = getTmpUploadDirForId(uploadId);
+    } catch {
+      res.status(400).json({ error: 'Invalid upload directory.' });
+      return;
+    }
+
+    try {
+      const partBuffers: Buffer[] = [];
+      let totalSize = 0;
+      for (let i = 0; i < totalChunks; i += 1) {
+        const partPath = path.join(uploadDir, `part-${String(i).padStart(5, '0')}`);
+        if (!fs.existsSync(partPath)) {
+          res.status(400).json({ error: `Missing upload chunk ${i + 1} of ${totalChunks}. Please retry upload.` });
+          return;
+        }
+        const chunkBuf = fs.readFileSync(partPath);
+        totalSize += chunkBuf.length;
+        if (totalSize > MAX_GLOBAL_MEDIA_BYTES) {
+          res.status(413).json({ error: 'Assembled media exceeds 100MB limit.' });
+          return;
+        }
+        partBuffers.push(chunkBuf);
+      }
+
+      const fullBuf = Buffer.concat(partBuffers);
+      fs.rmSync(uploadDir, { recursive: true, force: true });
+
+      const result = await saveUploadedGlobalBgMedia({
+        slotNum: slotNum as 0 | 1 | 2,
+        bodyBuf: fullBuf,
+        rawMime,
+        headerMediaType,
+        decodedName,
+        autoEnable,
+        verified,
+      });
+      if (!result.ok) {
+        res.status(result.status || 400).json({ error: result.error || 'Failed to finalize upload' });
+        return;
+      }
+      res.json({
+        ok: true,
+        persistedCloud: result.persistedCloud,
+        config: result.config,
+      });
+    } catch (err) {
+      try {
+        fs.rmSync(uploadDir, { recursive: true, force: true });
+      } catch {
+        // non-blocking
+      }
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to assemble uploaded media file',
+      });
+    }
   });
 
   // Owner Dashboard: Save Broadcast ON/OFF toggle or 20-minute relay interval & push live immediately
   app.post('/api/admin/global-background/config', async (req, res) => {
     const verified = await verifyOwnerAdminRequest(req, res);
     if (!verified) return;
-    await hydrateModerationFromDb(true);
-    await syncAllGlobalMediaFilesFromCloud(verified.supabase);
     const sb = verified.supabase;
 
     const nextEnabled =
@@ -13870,11 +14179,15 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       startedAt: resetRelay ? Date.now() : globalBackgroundConfig.startedAt || Date.now(),
       updatedAt: new Date().toISOString(),
     };
+    moderationDbHydratedAt = Date.now();
 
-    await persistGlobalBgConfig(sb, verified.email);
+    const persistRes = await persistGlobalBgConfig(sb, verified.email, verified.jwt);
+    void syncAllGlobalMediaFilesFromCloud(sb).catch(() => {});
 
     res.json({
       ok: true,
+      dbPersisted: persistRes.dbPersisted,
+      dbError: persistRes.dbError,
       config: getPublicGlobalBgConfig(),
     });
   });
@@ -13883,7 +14196,6 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   app.delete('/api/admin/global-background/slot/:slot', async (req, res) => {
     const verified = await verifyOwnerAdminRequest(req, res);
     if (!verified) return;
-    await hydrateModerationFromDb(true);
     const sb = verified.supabase;
 
     const slotNum = Number(req.params.slot);
@@ -13904,15 +14216,18 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
         }
       }
     }
-    if (sb && prevSlot?.storagePath) {
-      await sb.storage.from(GLOBAL_MEDIA_BUCKET).remove([prevSlot.storagePath]).catch(() => {});
-    }
-    await deleteGlobalBgSlotBinaryFromDb(sb, slotNum);
+    await Promise.allSettled([
+      sb && prevSlot?.storagePath
+        ? sb.storage.from(GLOBAL_MEDIA_BUCKET).remove([prevSlot.storagePath])
+        : Promise.resolve(),
+      deleteGlobalBgSlotBinaryFromDb(sb, slotNum),
+    ]);
 
     globalBackgroundConfig.slots[slotNum] = null;
     globalBackgroundConfig.updatedAt = new Date().toISOString();
+    moderationDbHydratedAt = Date.now();
 
-    await persistGlobalBgConfig(sb, verified.email);
+    await persistGlobalBgConfig(sb, verified.email, verified.jwt);
 
     res.json({
       ok: true,
@@ -13924,7 +14239,6 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
   app.post('/api/admin/numbers/lock', async (req, res) => {
     const verified = await verifyOwnerAdminRequest(req, res);
     if (!verified) return;
-    await hydrateModerationFromDb(true);
 
     if (typeof req.body?.locked !== 'boolean') {
       res.status(400).json({ error: 'Invalid lock toggle payload (locked boolean required).' });
@@ -13942,12 +14256,14 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       updatedAt: new Date().toISOString(),
       updatedBy: verified.email,
     };
+    moderationDbHydratedAt = Date.now();
 
-    const sb = getSupabaseServerClient();
-    await persistNumbersLockConfig(sb, verified.email);
+    const persistRes = await persistNumbersLockConfig(verified.supabase, verified.email, verified.jwt);
 
     res.json({
       ok: true,
+      dbPersisted: persistRes.dbPersisted,
+      dbError: persistRes.dbError,
       numbersLock: numbersLockConfig,
       config: getPublicGlobalBgConfig(),
     });
@@ -16562,7 +16878,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     }
 
     const stored = smmOrdersMap.get(orderId);
-    if (stored && stored.userId !== verifiedUser.id && verifiedUser.email !== OWNER_ADMIN_EMAIL) {
+    if (stored && stored.userId !== verifiedUser.id && !isOwnerAdminEmail(verifiedUser.email)) {
       res.status(403).json({ error: 'You do not have permission to view this order.' });
       return;
     }
@@ -16639,7 +16955,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
     }
 
     const stored = smmOrdersMap.get(orderId);
-    if (stored && stored.userId !== verifiedUser.id && verifiedUser.email !== OWNER_ADMIN_EMAIL) {
+    if (stored && stored.userId !== verifiedUser.id && !isOwnerAdminEmail(verifiedUser.email)) {
       res.status(403).json({ error: 'You do not have permission to refill this order.' });
       return;
     }
@@ -17313,6 +17629,7 @@ Return a concise summary and up to 12 prioritized flaggedUsers with distinct, ac
       configured: Boolean(url && anonKey),
       url: url || null,
       anonKey: anonKey || null,
+      ownerEmails: getOwnerAdminEmails(),
     });
   });
 

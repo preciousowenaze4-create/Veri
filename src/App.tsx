@@ -90,7 +90,10 @@ import { isDeviceOffline, isOfflineNetworkError } from './utils/network';
 import {
   ensureSupabaseClient,
   getActiveSupabaseClient,
+  getOwnerAdminEmails,
+  isOwnerAdminEmail,
   readCachedAuthUser,
+  refreshSupabasePublicConfig,
   syncSupabaseRealtimeAuth,
   writeCachedAuthUser,
 } from './utils/supabase';
@@ -126,7 +129,6 @@ const STORAGE_KEYS = {
 };
 
 const FREE_WEEKLY_EMAIL_LIMIT = 5;
-const OWNER_ADMIN_EMAIL = 'preciousddkid@gmail.com';
 
 function getLocalWeekKey(): string {
   const now = new Date();
@@ -319,9 +321,20 @@ export default function App() {
   const suppressTransientSignOutRef = useRef<boolean>(false);
 
   const [guestWalletId] = useState<string>(() => getOrCreateWalletUserId());
+  const [ownerAdminEmails, setOwnerAdminEmails] = useState<string[]>(() => getOwnerAdminEmails());
+  useEffect(() => {
+    let active = true;
+    void refreshSupabasePublicConfig().then((emails) => {
+      if (active && Array.isArray(emails) && emails.length > 0) {
+        setOwnerAdminEmails(emails);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
   const isAuthenticated = Boolean(authUser);
-  const isOwnerAdmin =
-    (authUser?.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL;
+  const isOwnerAdmin = isOwnerAdminEmail(authUser?.email, ownerAdminEmails);
   const walletUserId = authUser?.id || guestWalletId;
   const [walletBalance, setWalletBalance] = useState<number>(() =>
     readStorage<number>(scopedEmailStorageKey(STORAGE_KEYS.walletBalance, walletUserId), 0)
@@ -331,7 +344,7 @@ export default function App() {
   const [depositModalOpen, setDepositModalOpen] = useState<boolean>(false);
   const [moderationLockout, setModerationLockout] = useState<UserModerationLockoutState | null>(() => {
     const cached = readCachedAuthUser();
-    if ((cached?.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL) return null;
+    if (isOwnerAdminEmail(cached?.email)) return null;
     return readCachedModerationLockout();
   });
   const [isAccountVerified, setIsAccountVerified] = useState<boolean>(() => {
@@ -394,7 +407,6 @@ export default function App() {
   const [userTransfersError, setUserTransfersError] = useState<string | null>(null);
   const autoSwitchedAdminUserIdRef = useRef<string | null>(null);
   const adminDiagnosticsInFlightRef = useRef<boolean>(false);
-  const bootStartedAtRef = useRef<number>(Date.now());
   const splashDismissedRef = useRef<boolean>(false);
   const [personalBgHydrated, setPersonalBgHydrated] = useState<boolean>(false);
   const [mediaVisualReady, setMediaVisualReady] = useState<boolean>(false);
@@ -1209,7 +1221,17 @@ export default function App() {
     if (!client) return null;
     try {
       const { data } = await client.auth.getSession();
-      return data.session?.access_token || null;
+      const session = data.session;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const expiresSoon =
+        typeof session?.expires_at === 'number' && session.expires_at - nowSec <= 45;
+      if (!session?.access_token || expiresSoon) {
+        const refreshed = await client.auth.refreshSession().catch(() => null);
+        if (refreshed?.data?.session?.access_token) {
+          return refreshed.data.session.access_token;
+        }
+      }
+      return session?.access_token || null;
     } catch {
       return null;
     }
@@ -1366,6 +1388,11 @@ export default function App() {
       try {
         const token = await getAuthAccessToken();
         if (!token) {
+          if (!silent) {
+            setAdminError(
+              'Active owner session expired or unavailable. Sign out and sign back in to restore Admin access.'
+            );
+          }
           return;
         }
         const res = await fetch(silent ? '/api/admin/diagnostics' : '/api/admin/diagnostics?force=1', {
@@ -1461,6 +1488,9 @@ export default function App() {
     try {
       const token = await getAuthAccessToken();
       if (!token) {
+        setAdminUsersError(
+          'Active owner session expired or unavailable. Sign out and sign back in to load registered users.'
+        );
         return;
       }
       const res = await fetch('/api/admin/users', {
@@ -1836,6 +1866,9 @@ export default function App() {
     try {
       const token = await getAuthAccessToken();
       if (!token) {
+        setAdminTransfersError(
+          'Active owner session expired or unavailable. Sign out and sign back in to load transfers.'
+        );
         return;
       }
       const res = await fetch('/api/admin/transfers', {
@@ -1872,16 +1905,24 @@ export default function App() {
     if (!isOwnerAdmin) return;
     try {
       const token = await getAuthAccessToken();
-      if (!token) return;
-      await fetch('/api/admin/diagnostics/clear-alerts', {
+      if (!token) {
+        setAdminError(
+          'Active owner session expired or unavailable. Sign out and sign back in to clear alerts.'
+        );
+        return;
+      }
+      const res = await fetch('/api/admin/diagnostics/clear-alerts', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}: Could not clear error log`);
+      }
       adminDiagnosticsInFlightRef.current = false;
       await fetchAdminDiagnostics(true);
       showToast('Error log cleared');
-    } catch {
-      // Non-blocking
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not clear error log');
     }
   }, [isOwnerAdmin, getAuthAccessToken, fetchAdminDiagnostics, showToast]);
 
@@ -2173,37 +2214,140 @@ export default function App() {
   );
 
   const handleUploadGlobalBgSlot = useCallback(
-    async (slot: 0 | 1 | 2, file: File): Promise<{ ok: boolean; error?: string }> => {
+    async (
+      slot: 0 | 1 | 2,
+      file: File,
+      onProgress?: (percent: number) => void
+    ): Promise<{ ok: boolean; error?: string }> => {
       if (!isOwnerAdmin) return { ok: false, error: 'Owner access required' };
       try {
         const token = await getAuthAccessToken();
-        if (!token) return { ok: false, error: 'Missing active Supabase session token.' };
+        if (!token) {
+          return {
+            ok: false,
+            error: 'Active owner session expired or unavailable. Sign out and sign back in.',
+          };
+        }
         const lowerName = (file.name || '').toLowerCase();
         const inferredImage =
           file.type.startsWith('image/') ||
           /\.(png|jpe?g|webp|gif|bmp|heic|heif|avif|svg)$/i.test(lowerName);
         const inferredMime =
           file.type || (inferredImage ? 'image/jpeg' : 'video/mp4');
-        const res = await fetch('/api/admin/global-background/upload', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'x-slot-index': String(slot),
-            'x-file-name': encodeURIComponent(file.name || `slot-${slot + 1}`),
-            'x-media-type': inferredImage ? 'image' : 'video',
-            'Content-Type': inferredMime,
-          },
-          body: file,
-          signal: AbortSignal.timeout(120000),
-        });
-        const data = await parseJsonResponse<{
+        const mediaType = inferredImage ? 'image' : 'video';
+        const safeName = file.name || `slot-${slot + 1}`;
+        const DIRECT_LIMIT_BYTES = 3 * 1024 * 1024;
+        const CHUNK_SIZE_BYTES = 2 * 1024 * 1024;
+
+        const uploadViaChunks = async (): Promise<{
           ok?: boolean;
           config?: GlobalBackgroundConfig;
           error?: string;
-        }>(res);
-        if (!res.ok || !data.ok) {
-          return { ok: false, error: data.error || `Upload failed (HTTP ${res.status})` };
+        }> => {
+          const uploadId = `u_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+          const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE_BYTES));
+          onProgress?.(5);
+          for (let idx = 0; idx < totalChunks; idx += 1) {
+            const start = idx * CHUNK_SIZE_BYTES;
+            const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
+            const slice = file.slice(start, end);
+            const chunkRes = await fetch('/api/admin/global-background/upload-chunk', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'x-upload-id': uploadId,
+                'x-chunk-index': String(idx),
+                'Content-Type': 'application/octet-stream',
+              },
+              body: slice,
+              signal: AbortSignal.timeout(45000),
+            });
+            const chunkJson = await parseJsonResponse<{ ok?: boolean; error?: string }>(chunkRes);
+            if (!chunkRes.ok || !chunkJson.ok) {
+              throw new Error(
+                chunkJson.error || `Chunk ${idx + 1}/${totalChunks} failed (HTTP ${chunkRes.status})`
+              );
+            }
+            const pct = Math.min(90, Math.round(((idx + 1) / totalChunks) * 85) + 5);
+            onProgress?.(pct);
+          }
+          onProgress?.(94);
+          const completeRes = await fetch('/api/admin/global-background/upload-complete', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              slot,
+              uploadId,
+              totalChunks,
+              fileName: safeName,
+              mimeType: inferredMime,
+              mediaType,
+              autoEnable: true,
+            }),
+            signal: AbortSignal.timeout(60000),
+          });
+          const completeData = await parseJsonResponse<{
+            ok?: boolean;
+            config?: GlobalBackgroundConfig;
+            error?: string;
+          }>(completeRes);
+          if (!completeRes.ok || !completeData.ok) {
+            throw new Error(
+              completeData.error || `Upload finalize failed (HTTP ${completeRes.status})`
+            );
+          }
+          onProgress?.(100);
+          return completeData;
+        };
+
+        let data: {
+          ok?: boolean;
+          config?: GlobalBackgroundConfig;
+          error?: string;
+        };
+
+        if (file.size <= DIRECT_LIMIT_BYTES) {
+          onProgress?.(15);
+          try {
+            const res = await fetch('/api/admin/global-background/upload', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${token}`,
+                'x-slot-index': String(slot),
+                'x-file-name': encodeURIComponent(safeName),
+                'x-media-type': mediaType,
+                'Content-Type': inferredMime,
+              },
+              body: file,
+              signal: AbortSignal.timeout(45000),
+            });
+            if (res.status === 413 || res.status === 502 || res.status === 504) {
+              data = await uploadViaChunks();
+            } else {
+              const directData = await parseJsonResponse<{
+                ok?: boolean;
+                config?: GlobalBackgroundConfig;
+                error?: string;
+              }>(res);
+              if (!res.ok || !directData.ok) {
+                return {
+                  ok: false,
+                  error: directData.error || `Upload failed (HTTP ${res.status})`,
+                };
+              }
+              onProgress?.(100);
+              data = directData;
+            }
+          } catch {
+            data = await uploadViaChunks();
+          }
+        } else {
+          data = await uploadViaChunks();
         }
+
         if (data.config) {
           applyGlobalBgPayload(data.config);
           if (data.config.enabled) {
@@ -2354,11 +2498,13 @@ export default function App() {
         }
         if (data.config) {
           applyGlobalBgPayload(data.config);
-        } else if (data.numbersLock) {
+        }
+        if (data.numbersLock) {
           applyNumbersLockPayload(data.numbersLock);
         }
+        const effectiveLocked = data.numbersLock?.locked ?? payload.locked;
         showToast(
-          payload.locked
+          effectiveLocked
             ? 'Phone Numbers locked for everyone'
             : 'Phone Numbers unlocked for buying'
         );
@@ -5031,7 +5177,7 @@ export default function App() {
       }, 300);
     };
 
-    const forceTimer = window.setTimeout(dismissSplash, 950);
+    const forceTimer = window.setTimeout(dismissSplash, 400);
 
     const readyNow = Boolean(
       authHydrated && personalBgHydrated && (mediaVisualReady || !isCustomBgActive)
@@ -5040,14 +5186,9 @@ export default function App() {
       return () => window.clearTimeout(forceTimer);
     }
 
-    const elapsed = Date.now() - bootStartedAtRef.current;
-    const minWait = Math.max(0, 360 - elapsed);
-    const smoothTimer = window.setTimeout(dismissSplash, minWait);
-
-    return () => {
-      window.clearTimeout(forceTimer);
-      window.clearTimeout(smoothTimer);
-    };
+    window.clearTimeout(forceTimer);
+    dismissSplash();
+    return undefined;
   }, [authHydrated, personalBgHydrated, mediaVisualReady, isCustomBgActive]);
 
   // Quietly pause & clear transient errors offline; re-sync wallet, numbers catalog, moderation, inbox, and admin when back online
@@ -5260,7 +5401,7 @@ export default function App() {
           const pending = pendingAuthActionRef.current;
           pendingAuthActionRef.current = null;
           if (pending) {
-            if ((user.email || '').trim().toLowerCase() === OWNER_ADMIN_EMAIL) {
+            if (isOwnerAdminEmail(user.email, ownerAdminEmails)) {
               autoSwitchedAdminUserIdRef.current = user.id;
             }
             pending();
@@ -5762,7 +5903,7 @@ export default function App() {
               setBadgeModalOpen(true);
             }}
             isOwnerAdmin={isOwnerAdmin}
-            ownerEmail={authUser?.email || OWNER_ADMIN_EMAIL}
+            ownerEmail={authUser?.email || ownerAdminEmails[0] || 'preciousddkid@gmail.com'}
             emailDomain={emailDomain}
             initialSubTab={profileInitialSubTab}
             userEmail={authUser?.email ?? null}

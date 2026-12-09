@@ -13,16 +13,52 @@ function normalizeSupabaseUrl(raw: string): string {
   }
 }
 
-function readCachedPublicConfig(): { url: string; anonKey: string } | null {
+const DEFAULT_OWNER_ADMIN_EMAILS = ['preciousddkid@gmail.com', 'ddkidrich@gmail.com'];
+let cachedOwnerEmails: string[] = [...DEFAULT_OWNER_ADMIN_EMAILS];
+
+function normalizeOwnerEmailList(raw: unknown): string[] {
+  const incoming = Array.isArray(raw)
+    ? raw
+        .map((e) => (typeof e === 'string' ? e.trim().toLowerCase() : ''))
+        .filter((e) => e.includes('@'))
+    : [];
+  return Array.from(new Set([...DEFAULT_OWNER_ADMIN_EMAILS, ...incoming]));
+}
+
+export function getOwnerAdminEmails(): string[] {
+  return [...cachedOwnerEmails];
+}
+
+export function isOwnerAdminEmail(
+  email: string | null | undefined,
+  extraAllowlist?: readonly string[]
+): boolean {
+  const clean = (email || '').trim().toLowerCase();
+  if (!clean) return false;
+  if (cachedOwnerEmails.includes(clean)) return true;
+  if (extraAllowlist && extraAllowlist.some((e) => e.trim().toLowerCase() === clean)) {
+    return true;
+  }
+  return false;
+}
+
+function readCachedPublicConfig(): { url: string; anonKey: string; ownerEmails?: string[] } | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
     const raw = window.localStorage.getItem(SB_PUBLIC_CFG_CACHE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { url?: string; anonKey?: string };
+    const parsed = JSON.parse(raw) as {
+      url?: string;
+      anonKey?: string;
+      ownerEmails?: string[];
+    };
+    if (Array.isArray(parsed.ownerEmails)) {
+      cachedOwnerEmails = normalizeOwnerEmailList(parsed.ownerEmails);
+    }
     const url = normalizeSupabaseUrl(parsed.url || '');
     const anonKey = (parsed.anonKey || '').trim();
     if (url && anonKey.length > 5 && !anonKey.startsWith('MY_')) {
-      return { url, anonKey };
+      return { url, anonKey, ownerEmails: cachedOwnerEmails };
     }
   } catch {
     // non-blocking
@@ -30,15 +66,17 @@ function readCachedPublicConfig(): { url: string; anonKey: string } | null {
   return null;
 }
 
-function writeCachedPublicConfig(url: string, anonKey: string): void {
+function writeCachedPublicConfig(url: string, anonKey: string, ownerEmails?: string[]): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
     const cleanUrl = normalizeSupabaseUrl(url);
     const cleanKey = anonKey.trim();
     if (!cleanUrl || cleanKey.length <= 5) return;
+    const normalizedOwners = normalizeOwnerEmailList(ownerEmails);
+    cachedOwnerEmails = normalizedOwners;
     window.localStorage.setItem(
       SB_PUBLIC_CFG_CACHE_KEY,
-      JSON.stringify({ url: cleanUrl, anonKey: cleanKey })
+      JSON.stringify({ url: cleanUrl, anonKey: cleanKey, ownerEmails: normalizedOwners })
     );
   } catch {
     // non-blocking
@@ -103,9 +141,7 @@ export function writeCachedAuthUser(user: SupabaseUser | null): void {
 
 const envUrl = normalizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL || '');
 const envAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
-const cachedCfg = !(envUrl && envAnonKey.length > 5 && !envAnonKey.startsWith('MY_'))
-  ? readCachedPublicConfig()
-  : null;
+const cachedCfg = readCachedPublicConfig();
 
 function buildClient(url: string, anonKey: string): SupabaseClient {
   return createClient(normalizeSupabaseUrl(url), anonKey, {
@@ -135,30 +171,41 @@ export const supabase = activeClient;
 
 let initPromise: Promise<SupabaseClient | null> | null = null;
 
+export async function refreshSupabasePublicConfig(): Promise<string[]> {
+  try {
+    const res = await fetch('/api/auth/public-config', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return getOwnerAdminEmails();
+    const data = (await res.json()) as {
+      configured?: boolean;
+      url?: string | null;
+      anonKey?: string | null;
+      ownerEmails?: string[];
+    };
+    if (Array.isArray(data.ownerEmails)) {
+      cachedOwnerEmails = normalizeOwnerEmailList(data.ownerEmails);
+    }
+    if (data.configured && data.url && data.anonKey) {
+      writeCachedPublicConfig(data.url, data.anonKey, cachedOwnerEmails);
+      if (!activeClient) {
+        activeClient = buildClient(data.url, data.anonKey);
+      }
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+  return getOwnerAdminEmails();
+}
+
 export async function ensureSupabaseClient(): Promise<SupabaseClient | null> {
   if (activeClient) return activeClient;
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    try {
-      const res = await fetch('/api/auth/public-config', {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!res.ok) return null;
-      const data = (await res.json()) as {
-        configured?: boolean;
-        url?: string | null;
-        anonKey?: string | null;
-      };
-      if (data.configured && data.url && data.anonKey) {
-        writeCachedPublicConfig(data.url, data.anonKey);
-        activeClient = buildClient(data.url, data.anonKey);
-        return activeClient;
-      }
-    } catch {
-      // Non-blocking fallback
-    }
-    return null;
+    await refreshSupabasePublicConfig();
+    return activeClient;
   })();
 
   return initPromise;

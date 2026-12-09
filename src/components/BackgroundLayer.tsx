@@ -261,6 +261,10 @@ export function BackgroundLayer({
     if (healthyGlobalSlots.length === 0) return;
 
     const warmSlot = async (slot: GlobalBackgroundSlot) => {
+      // Stream videos natively via HTTP 206 byte-range without overloading bandwidth/memory via full upfront Blob downloads
+      if (slot.type === 'video' || (typeof slot.sizeBytes === 'number' && slot.sizeBytes > 6 * 1024 * 1024)) {
+        return;
+      }
       if (cachedBlobUrlsRef.current[slot.id] || inFlightPreloadsRef.current.has(slot.id)) {
         return;
       }
@@ -293,12 +297,7 @@ export function BackgroundLayer({
         }
 
         if (!cancelled && blob && blob.size > 0) {
-          // Normalize video/quicktime blobs to video/mp4 for broad Chromium/Android decoding compatibility
-          const normalizedBlob =
-            slot.type === 'video' && blob.type === 'video/quicktime'
-              ? new Blob([blob], { type: 'video/mp4' })
-              : blob;
-          const objectUrl = URL.createObjectURL(normalizedBlob);
+          const objectUrl = URL.createObjectURL(blob);
           setCachedBlobUrls((prev) => {
             if (prev[slot.id]) {
               try {
@@ -383,7 +382,7 @@ export function BackgroundLayer({
           slotId: activeSlot.id,
           rawUrl: activeSlot.url,
           remoteUrl: activeSlot.remoteUrl || null,
-          src: cachedBlobUrlsRef.current[activeSlot.id] || activeSlot.url,
+          src: cachedBlobUrls[activeSlot.id] || activeSlot.url,
           type: activeSlot.type,
           source: 'owner',
           slotIndex: activeSlot.slot,
@@ -400,6 +399,7 @@ export function BackgroundLayer({
     serverTimeOffsetMs,
     relayTick,
     brokenSlotIds,
+    cachedBlobUrls,
   ]);
 
   useEffect(() => {
@@ -417,7 +417,7 @@ export function BackgroundLayer({
     });
   }, [targetBackground, onResolvedBackgroundChange]);
 
-  // Dual-layer seamless crossfade queue — never blanks out or blinks while loading next slot
+  // Dual-layer seamless crossfade queue — immediately shows new slot without hardcoded blackout delay
   const [layers, setLayers] = useState<RenderLayerItem[]>([]);
   const videoElsRef = useRef<Record<string, HTMLVideoElement | null>>({});
 
@@ -443,7 +443,7 @@ export function BackgroundLayer({
         remoteUrl: targetBackground.remoteUrl,
         src: targetBackground.src,
         type: targetBackground.type,
-        ready: preservedCurrent.length === 0,
+        ready: true,
         retryStep: 0,
       };
       return [...preservedCurrent, incoming];
@@ -505,20 +505,7 @@ export function BackgroundLayer({
     [markSlotBroken]
   );
 
-  // Fallback safeguard if a video takes too long to emit onPlaying so UI never gets stuck
-  useEffect(() => {
-    if (layers.length < 2) return;
-    const incoming = layers[layers.length - 1];
-    if (!incoming || incoming.ready) return;
-
-    const fallbackId = window.setTimeout(() => {
-      markLayerReady(incoming.uid);
-    }, 2800);
-
-    return () => window.clearTimeout(fallbackId);
-  }, [layers, markLayerReady]);
-
-  // Once incoming layer finishes crossfading in (ready === true), retire the underlying layer smoothly
+  // Retire underlying layer after brief crossfade
   useEffect(() => {
     if (layers.length < 2) return;
     const incoming = layers[layers.length - 1];
@@ -529,7 +516,7 @@ export function BackgroundLayer({
         if (prev.length <= 1) return prev;
         return [prev[prev.length - 1]];
       });
-    }, 760);
+    }, 320);
 
     return () => window.clearTimeout(cleanupId);
   }, [layers]);

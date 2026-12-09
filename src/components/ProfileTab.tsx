@@ -103,7 +103,11 @@ interface ProfileTabProps {
   globalBgServerOffsetMs?: number;
   bgSourcePreference?: BackgroundSourcePreference;
   onChangeBgSourcePreference?: (pref: BackgroundSourcePreference) => void;
-  onUploadGlobalBgSlot?: (slot: 0 | 1 | 2, file: File) => Promise<{ ok: boolean; error?: string }>;
+  onUploadGlobalBgSlot?: (
+    slot: 0 | 1 | 2,
+    file: File,
+    onProgress?: (percent: number) => void
+  ) => Promise<{ ok: boolean; error?: string }>;
   onSaveGlobalBgConfig?: (payload: {
     enabled?: boolean;
     intervalMinutes?: number;
@@ -329,6 +333,11 @@ export function ProfileTab({
   const [bgUploading, setBgUploading] = useState<boolean>(false);
   const globalSlotInputRefs = useRef<Array<HTMLInputElement | null>>([null, null, null]);
   const [uploadingGlobalSlot, setUploadingGlobalSlot] = useState<0 | 1 | 2 | null>(null);
+  const [globalSlotProgress, setGlobalSlotProgress] = useState<Partial<Record<0 | 1 | 2, number>>>({});
+  const [globalSlotLocalPreviews, setGlobalSlotLocalPreviews] = useState<
+    Partial<Record<0 | 1 | 2, { url: string; type: 'video' | 'image'; name: string; sizeBytes: number }>>
+  >({});
+  const globalSlotPreviewUrlsRef = useRef<Partial<Record<0 | 1 | 2, string>>>({});
   const [deletingGlobalSlot, setDeletingGlobalSlot] = useState<0 | 1 | 2 | null>(null);
   const [brokenPreviewSlots, setBrokenPreviewSlots] = useState<Record<string, boolean>>({});
   const [savingGlobalBgConfig, setSavingGlobalBgConfig] = useState<boolean>(false);
@@ -337,6 +346,9 @@ export function ProfileTab({
     text: string;
   } | null>(null);
   const [savingNumbersLock, setSavingNumbersLock] = useState<boolean>(false);
+  const [numbersLockMsgInput, setNumbersLockMsgInput] = useState<string>(
+    numbersLock?.message || 'Number not available right now.'
+  );
   const [numbersLockFeedback, setNumbersLockFeedback] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -347,16 +359,34 @@ export function ProfileTab({
   const canUploadPersonalWallpaper = Boolean(isOwnerAdmin || isWallpaperPaidActive);
 
   useEffect(() => {
+    if (numbersLock?.message) {
+      setNumbersLockMsgInput(numbersLock.message);
+    }
+  }, [numbersLock?.message]);
+
+  useEffect(() => {
+    const urlsRef = globalSlotPreviewUrlsRef;
+    return () => {
+      Object.values(urlsRef.current).forEach((url) => {
+        if (url) {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            // non-blocking
+          }
+        }
+      });
+    };
+  }, []);
+
+  useEffect(() => {
     if (
       wallpaperPickerRequestToken > 0 &&
       wallpaperPickerRequestToken !== handledPickerTokenRef.current
     ) {
       handledPickerTokenRef.current = wallpaperPickerRequestToken;
       if (canUploadPersonalWallpaper) {
-        const t = window.setTimeout(() => {
-          backgroundFileInputRef.current?.click();
-        }, 120);
-        return () => window.clearTimeout(t);
+        backgroundFileInputRef.current?.click();
       }
     }
   }, [wallpaperPickerRequestToken, canUploadPersonalWallpaper]);
@@ -1952,11 +1982,29 @@ export function ProfileTab({
               <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                 {([0, 1, 2] as const).map((slotIndex) => {
                   const slotData = globalBgConfig?.slots?.[slotIndex] || null;
+                  const localPreview = globalSlotLocalPreviews[slotIndex] || null;
+                  const uploadPct = globalSlotProgress[slotIndex];
                   const isLiveNow =
                     Boolean(globalBgConfig?.enabled) &&
                     ownerRelayInfo.activeSlot?.slot === slotIndex;
                   const isUploadingThis = uploadingGlobalSlot === slotIndex;
                   const isDeletingThis = deletingGlobalSlot === slotIndex;
+                  const displaySlot = localPreview
+                    ? {
+                        id: localPreview.url,
+                        type: localPreview.type,
+                        url: localPreview.url,
+                        name: localPreview.name,
+                        sizeBytes: localPreview.sizeBytes,
+                        mediaMissing: false,
+                        isLocal: true,
+                      }
+                    : slotData
+                      ? {
+                          ...slotData,
+                          isLocal: false,
+                        }
+                      : null;
 
                   return (
                     <div
@@ -1979,31 +2027,89 @@ export function ProfileTab({
                           e.target.value = '';
                           if (!file) return;
                           const lowerName = (file.name || '').toLowerCase();
-                          const looksLikeMedia =
-                            file.type.startsWith('video/') ||
+                          const isImg =
                             file.type.startsWith('image/') ||
-                            /\.(mp4|mov|m4v|webm|3gp|mkv|png|jpe?g|webp|gif|bmp|heic|heif|avif)$/i.test(
-                              lowerName
-                            );
-                          if (!looksLikeMedia) {
+                            /\.(png|jpe?g|webp|gif|bmp|heic|heif|avif|svg)$/i.test(lowerName);
+                          const isVid =
+                            file.type.startsWith('video/') ||
+                            /\.(mp4|mov|m4v|webm|3gp|mkv)$/i.test(lowerName);
+                          if (!isImg && !isVid) {
                             setGlobalBgFeedback({
                               type: 'error',
                               text: 'Please choose a valid video or picture file.',
                             });
                             return;
                           }
+                          const mediaKind: 'image' | 'video' = isImg ? 'image' : 'video';
+                          const prevLocalUrl = globalSlotPreviewUrlsRef.current[slotIndex];
+                          if (prevLocalUrl) {
+                            try {
+                              URL.revokeObjectURL(prevLocalUrl);
+                            } catch {
+                              // non-blocking
+                            }
+                          }
+                          const localUrl = URL.createObjectURL(file);
+                          globalSlotPreviewUrlsRef.current[slotIndex] = localUrl;
+                          setGlobalSlotLocalPreviews((prev) => ({
+                            ...prev,
+                            [slotIndex]: {
+                              url: localUrl,
+                              type: mediaKind,
+                              name: file.name || `Slot ${slotIndex + 1}`,
+                              sizeBytes: file.size,
+                            },
+                          }));
+                          setBrokenPreviewSlots({});
                           setGlobalBgFeedback(null);
                           setUploadingGlobalSlot(slotIndex);
-                          const res = await onUploadGlobalBgSlot(slotIndex, file);
+                          setGlobalSlotProgress((prev) => ({ ...prev, [slotIndex]: 5 }));
+
+                          const res = await onUploadGlobalBgSlot(slotIndex, file, (pct) => {
+                            setGlobalSlotProgress((prev) => ({ ...prev, [slotIndex]: pct }));
+                          });
+
                           setUploadingGlobalSlot(null);
+                          setGlobalSlotProgress((prev) => {
+                            const next = { ...prev };
+                            delete next[slotIndex];
+                            return next;
+                          });
+
                           if (res.ok) {
+                            setGlobalSlotLocalPreviews((prev) => {
+                              const next = { ...prev };
+                              delete next[slotIndex];
+                              return next;
+                            });
+                            if (globalSlotPreviewUrlsRef.current[slotIndex] === localUrl) {
+                              delete globalSlotPreviewUrlsRef.current[slotIndex];
+                              window.setTimeout(() => {
+                                try {
+                                  URL.revokeObjectURL(localUrl);
+                                } catch {
+                                  // non-blocking
+                                }
+                              }, 400);
+                            }
                             setGlobalBgFeedback({
                               type: 'success',
-                              text: globalBgConfig?.enabled
-                                ? `Slot ${slotIndex + 1} uploaded & showing live to everyone!`
-                                : `Slot ${slotIndex + 1} uploaded & saved! Tap Broadcast ON above to show live.`,
+                              text: `Slot ${slotIndex + 1} uploaded & live right now!`,
                             });
                           } else {
+                            setGlobalSlotLocalPreviews((prev) => {
+                              const next = { ...prev };
+                              delete next[slotIndex];
+                              return next;
+                            });
+                            if (globalSlotPreviewUrlsRef.current[slotIndex] === localUrl) {
+                              delete globalSlotPreviewUrlsRef.current[slotIndex];
+                              try {
+                                URL.revokeObjectURL(localUrl);
+                              } catch {
+                                // non-blocking
+                              }
+                            }
                             setGlobalBgFeedback({
                               type: 'error',
                               text: res.error || `Failed to upload Slot ${slotIndex + 1}`,
@@ -2016,7 +2122,11 @@ export function ProfileTab({
                         <span className="font-display text-sm font-extrabold text-[#1A160D] dark:text-[#FAF6EC]">
                           Video / Picture {slotIndex + 1}
                         </span>
-                        {slotData && (slotData.mediaMissing || brokenPreviewSlots[slotData.id]) ? (
+                        {isUploadingThis ? (
+                          <span className="rounded-full bg-[#D4AF37] px-2.5 py-0.5 font-mono text-[10px] font-black uppercase text-[#0A0906]">
+                            {typeof uploadPct === 'number' ? `${uploadPct}%` : 'Uploading'}
+                          </span>
+                        ) : slotData && (slotData.mediaMissing || brokenPreviewSlots[slotData.id]) ? (
                           <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 font-mono text-[10px] font-black uppercase text-amber-700 dark:text-amber-300">
                             Re-upload Needed
                           </span>
@@ -2035,8 +2145,9 @@ export function ProfileTab({
                         )}
                       </div>
 
-                      {slotData ? (
-                        slotData.mediaMissing || brokenPreviewSlots[slotData.id] ? (
+                      {displaySlot ? (
+                        !displaySlot.isLocal &&
+                        (displaySlot.mediaMissing || brokenPreviewSlots[displaySlot.id]) ? (
                           <button
                             type="button"
                             disabled={isUploadingThis}
@@ -2051,36 +2162,52 @@ export function ProfileTab({
                           </button>
                         ) : (
                           <div className="relative h-44 w-full overflow-hidden rounded-xl border border-[#D4AF37]/30 bg-[#0A0906]">
-                            {slotData.type === 'video' ? (
+                            {displaySlot.type === 'video' ? (
                               <video
-                                key={slotData.id}
-                                src={slotData.url}
+                                key={displaySlot.id}
+                                src={displaySlot.url}
                                 autoPlay
                                 loop
                                 muted
                                 playsInline
                                 preload="metadata"
                                 onError={(evt) => {
+                                  if (displaySlot.isLocal) return;
                                   const vid = evt.currentTarget;
                                   if (!vid.dataset.triedCompat) {
                                     vid.dataset.triedCompat = '1';
-                                    vid.src = `${slotData.url}?compat=mp4`;
+                                    vid.src = `${displaySlot.url}?compat=mp4`;
                                     return;
                                   }
-                                  setBrokenPreviewSlots((prev) => ({ ...prev, [slotData.id]: true }));
+                                  setBrokenPreviewSlots((prev) => ({
+                                    ...prev,
+                                    [displaySlot.id]: true,
+                                  }));
                                 }}
                                 className="h-full w-full object-cover"
                               />
                             ) : (
                               <img
-                                key={slotData.id}
-                                src={slotData.url}
-                                alt={slotData.name}
+                                key={displaySlot.id}
+                                src={displaySlot.url}
+                                alt={displaySlot.name}
                                 onError={() => {
-                                  setBrokenPreviewSlots((prev) => ({ ...prev, [slotData.id]: true }));
+                                  if (displaySlot.isLocal) return;
+                                  setBrokenPreviewSlots((prev) => ({
+                                    ...prev,
+                                    [displaySlot.id]: true,
+                                  }));
                                 }}
                                 className="h-full w-full object-cover"
                               />
+                            )}
+                            {isUploadingThis && (
+                              <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 flex items-center gap-2 rounded-xl bg-black/75 px-3 py-1.5 text-[11px] font-bold text-[#FAF6EC] backdrop-blur-sm">
+                                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#D4AF37]" />
+                                <span className="truncate">
+                                  Uploading{typeof uploadPct === 'number' ? ` ${uploadPct}%` : '...'}
+                                </span>
+                              </div>
                             )}
                           </div>
                         )
@@ -2091,28 +2218,19 @@ export function ProfileTab({
                           onClick={() => globalSlotInputRefs.current[slotIndex]?.click()}
                           className="flex h-44 w-full flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#D4AF37]/35 bg-white/60 px-4 text-center text-xs font-bold text-[#8A6208] hover:bg-[#D4AF37]/10 transition-colors cursor-pointer dark:bg-[#14120D] dark:text-[#F5D77A]"
                         >
-                          {isUploadingThis ? (
-                            <>
-                              <Loader2 className="h-6 w-6 animate-spin text-[#D4AF37]" />
-                              <span>Uploading Slot {slotIndex + 1}...</span>
-                            </>
-                          ) : (
-                            <>
-                              <Upload className="h-6 w-6 text-[#D4AF37]" />
-                              <span>Tap to upload Slot {slotIndex + 1}</span>
-                              <span className="text-[10px] font-normal text-[#6E6552] dark:text-[#A89F8C]">
-                                Video or Picture (up to 100MB)
-                              </span>
-                            </>
-                          )}
+                          <Upload className="h-6 w-6 text-[#D4AF37]" />
+                          <span>Tap to upload Slot {slotIndex + 1}</span>
+                          <span className="text-[10px] font-normal text-[#6E6552] dark:text-[#A89F8C]">
+                            Video or Picture (up to 100MB)
+                          </span>
                         </button>
                       )}
 
-                      {slotData && (
+                      {displaySlot && (
                         <p className="truncate font-mono text-[11px] text-[#6E6552] dark:text-[#A89F8C]">
-                          {slotData.name}
-                          {typeof slotData.sizeBytes === 'number'
-                            ? ` · ${(slotData.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+                          {displaySlot.name}
+                          {typeof displaySlot.sizeBytes === 'number'
+                            ? ` · ${(displaySlot.sizeBytes / (1024 * 1024)).toFixed(1)} MB`
                             : ''}
                         </p>
                       )}
@@ -2215,9 +2333,13 @@ export function ProfileTab({
                     setNumbersLockFeedback(null);
                     setSavingNumbersLock(true);
                     const nextLocked = !numbersLock?.locked;
+                    const msg =
+                      numbersLockMsgInput.trim() ||
+                      numbersLock?.message ||
+                      'Number not available right now.';
                     const res = await onSaveNumbersLock({
                       locked: nextLocked,
-                      message: numbersLock?.message || 'Number not available right now.',
+                      message: msg,
                     });
                     setSavingNumbersLock(false);
                     if (res.ok) {
@@ -2251,6 +2373,45 @@ export function ProfileTab({
                       }`}
                     />
                   </span>
+                </button>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <input
+                  type="text"
+                  value={numbersLockMsgInput}
+                  onChange={(e) => setNumbersLockMsgInput(e.target.value)}
+                  maxLength={180}
+                  placeholder="Number not available right now."
+                  className="min-h-[40px] flex-1 rounded-xl border border-[#D4AF37]/30 bg-[#FAF7F0] px-3 py-2 text-xs font-medium text-[#1A160D] outline-none focus:border-[#D4AF37] dark:bg-[#0B0A07] dark:text-[#FAF6EC]"
+                />
+                <button
+                  type="button"
+                  disabled={savingNumbersLock}
+                  onClick={async () => {
+                    setNumbersLockFeedback(null);
+                    setSavingNumbersLock(true);
+                    const msg = numbersLockMsgInput.trim() || 'Number not available right now.';
+                    const res = await onSaveNumbersLock({
+                      locked: Boolean(numbersLock?.locked),
+                      message: msg,
+                    });
+                    setSavingNumbersLock(false);
+                    if (res.ok) {
+                      setNumbersLockFeedback({
+                        type: 'success',
+                        text: 'Phone lock message saved!',
+                      });
+                    } else {
+                      setNumbersLockFeedback({
+                        type: 'error',
+                        text: res.error || 'Could not save lock message',
+                      });
+                    }
+                  }}
+                  className="inline-flex min-h-[40px] items-center justify-center rounded-xl border border-[#D4AF37]/35 bg-[#D4AF37]/15 px-4 py-2 text-xs font-bold text-[#8A6208] hover:bg-[#D4AF37]/25 disabled:opacity-60 cursor-pointer shrink-0 dark:text-[#F5D77A]"
+                >
+                  {savingNumbersLock ? 'Saving...' : 'Save Message'}
                 </button>
               </div>
 
